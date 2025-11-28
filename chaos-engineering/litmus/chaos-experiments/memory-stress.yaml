@@ -1,0 +1,147 @@
+---
+# Memory Stress Experiment - Simulate memory pressure
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: memory-stress-chaos
+  namespace: mlops-prod
+  labels:
+    experiment: memory-stress
+    target: training
+spec:
+  appinfo:
+    appns: mlops-prod
+    applabel: 'app=ml-training'
+    appkind: deployment
+  
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  
+  experiments:
+  - name: pod-memory-hog
+    spec:
+      components:
+        env:
+        # Memory stress configuration
+        - name: MEMORY_CONSUMPTION
+          value: '2048'  # 2GB
+        
+        - name: NUMBER_OF_WORKERS
+          value: '4'  # Parallel workers
+        
+        - name: TOTAL_CHAOS_DURATION
+          value: '120'
+        
+        - name: PODS_AFFECTED_PERC
+          value: '30'
+        
+        - name: TARGET_CONTAINER
+          value: 'trainer'
+        
+        - name: SEQUENCE
+          value: 'parallel'
+        
+        # Probes
+        probes:
+        - name: check-oom-kills
+          type: cmdProbe
+          mode: Continuous
+          cmdProbe/inputs:
+            command: kubectl get pods -n mlops-prod -l app=ml-training -o jsonpath='{.items[*].status.containerStatuses[*].lastState.terminated.reason}' | grep -c OOMKilled || echo 0
+            comparator:
+              type: int
+              criteria: "=="
+              value: "0"  # No OOM kills expected
+          runProperties:
+            probeTimeout: 5
+            interval: 10
+            retry: 1
+        
+        - name: check-memory-usage
+          type: promProbe
+          mode: Continuous
+          promProbe/inputs:
+            endpoint: http://prometheus:9090
+            query: container_memory_usage_bytes{pod=~"ml-training.*",namespace="mlops-prod"} / container_spec_memory_limit_bytes{pod=~"ml-training.*",namespace="mlops-prod"}
+            comparator:
+              type: float
+              criteria: "<"
+              value: "0.95"  # Less than 95% of limit
+          runProperties:
+            probeTimeout: 5
+            interval: 15
+            retry: 2
+---
+# Disk Fill Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: disk-fill-chaos
+  namespace: mlops-prod
+  labels:
+    experiment: disk-fill
+    target: training
+spec:
+  appinfo:
+    appns: mlops-prod
+    applabel: 'app=ml-training'
+    appkind: deployment
+  
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  
+  experiments:
+  - name: disk-fill
+    spec:
+      components:
+        env:
+        # Disk fill configuration
+        - name: FILL_PERCENTAGE
+          value: '80'  # Fill to 80%
+        
+        - name: EPHEMERAL_STORAGE_MEBIBYTES
+          value: '5000'  # 5GB
+        
+        - name: TOTAL_CHAOS_DURATION
+          value: '60'
+        
+        - name: DATA_BLOCK_SIZE
+          value: '256'  # KB
+        
+        - name: TARGET_CONTAINER
+          value: 'trainer'
+        
+        - name: CONTAINER_PATH
+          value: '/tmp'  # Fill /tmp directory
+        
+        # Probes
+        probes:
+        - name: check-disk-usage
+          type: cmdProbe
+          mode: Continuous
+          cmdProbe/inputs:
+            command: kubectl exec -n mlops-prod deployment/ml-training -- df -h /tmp | tail -1 | awk '{print $5}' | tr -d '%'
+            comparator:
+              type: int
+              criteria: "<"
+              value: "90"  # Less than 90% full
+          runProperties:
+            probeTimeout: 5
+            interval: 10
+            retry: 2
+        
+        - name: check-training-progress
+          type: k8sProbe
+          mode: Continuous
+          k8sProbe/inputs:
+            group: batch
+            version: v1
+            resource: jobs
+            namespace: mlops-prod
+            labelSelector: app=ml-training
+            fieldSelector: status.active>0
+            operation: present
+          runProperties:
+            probeTimeout: 5
+            interval: 15
+            retry: 3

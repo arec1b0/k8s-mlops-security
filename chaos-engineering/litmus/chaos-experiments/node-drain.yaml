@@ -1,0 +1,119 @@
+---
+# Node Drain Experiment - Simulate node maintenance
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: node-drain-chaos
+  namespace: mlops-prod
+  labels:
+    experiment: node-drain
+    target: cluster
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  
+  # No specific app target - cluster-level chaos
+  experiments:
+  - name: node-drain
+    spec:
+      components:
+        env:
+        # Target nodes
+        - name: TARGET_NODE
+          value: ''  # Random node
+        
+        - name: NODE_LABEL
+          value: 'workload-type=training'  # Target training nodes
+        
+        - name: TOTAL_CHAOS_DURATION
+          value: '120'  # 2 minutes
+        
+        # Probes
+        probes:
+        - name: check-node-status
+          type: cmdProbe
+          mode: SOT  # Start of Test
+          cmdProbe/inputs:
+            command: kubectl get nodes -l workload-type=training -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}'
+            comparator:
+              type: string
+              criteria: contains
+              value: "True"
+          runProperties:
+            probeTimeout: 5
+            retry: 3
+            interval: 5
+        
+        - name: check-training-jobs
+          type: k8sProbe
+          mode: Continuous
+          k8sProbe/inputs:
+            group: batch
+            version: v1
+            resource: jobs
+            namespace: mlops-prod
+            fieldSelector: status.active>0
+            operation: present
+          runProperties:
+            probeTimeout: 5
+            interval: 10
+            retry: 3
+        
+        - name: check-pod-rescheduling
+          type: cmdProbe
+          mode: EOT  # End of Test
+          cmdProbe/inputs:
+            command: kubectl get pods -n mlops-prod --field-selector=status.phase=Running | wc -l
+            comparator:
+              type: int
+              criteria: ">="
+              value: "5"
+          runProperties:
+            probeTimeout: 10
+            retry: 5
+            interval: 5
+---
+# ChaosExperiment Definition
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: node-drain
+  namespace: mlops-prod
+  labels:
+    name: node-drain
+spec:
+  definition:
+    scope: Cluster
+    permissions:
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "patch", "update"]
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["get", "list", "delete"]
+    - apiGroups: [""]
+      resources: ["pods/eviction"]
+      verbs: ["create"]
+    
+    image: "litmuschaos/go-runner:3.5.0"
+    imagePullPolicy: IfNotPresent
+    
+    args:
+    - -c
+    - ./experiments -name node-drain
+    
+    command:
+    - /bin/bash
+    
+    env:
+    - name: TOTAL_CHAOS_DURATION
+      value: '120'
+    
+    - name: TARGET_NODE
+      value: ''
+    
+    - name: NODE_LABEL
+      value: ''
+    
+    labels:
+      name: node-drain

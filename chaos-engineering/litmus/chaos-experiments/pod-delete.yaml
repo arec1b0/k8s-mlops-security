@@ -1,0 +1,136 @@
+---
+# Pod Delete Experiment - Random pod deletion
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: pod-delete-chaos
+  namespace: mlops-prod
+  labels:
+    experiment: pod-delete
+    target: model-serving
+spec:
+  appinfo:
+    appns: mlops-prod
+    applabel: 'app=model-serving'
+    appkind: deployment
+  
+  # Chaos configuration
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  
+  experiments:
+  - name: pod-delete
+    spec:
+      components:
+        env:
+        # Target pods
+        - name: TOTAL_CHAOS_DURATION
+          value: '60'  # 60 seconds
+        
+        - name: CHAOS_INTERVAL
+          value: '10'  # Delete pod every 10 seconds
+        
+        - name: FORCE
+          value: 'false'  # Graceful deletion
+        
+        - name: PODS_AFFECTED_PERC
+          value: '30'  # Affect 30% of pods
+        
+        - name: TARGET_CONTAINER
+          value: 'model-server'
+        
+        - name: SEQUENCE
+          value: 'parallel'  # serial or parallel
+        
+        # Probes for validation
+        probes:
+        - name: check-serving-availability
+          type: httpProbe
+          mode: Continuous
+          httpProbe/inputs:
+            url: http://fraud-detection-service/health
+            method:
+              get:
+                criteria: ==
+                responseCode: "200"
+          runProperties:
+            probeTimeout: 5
+            interval: 2
+            retry: 3
+            probePollingInterval: 2
+        
+        - name: check-pod-count
+          type: cmdProbe
+          mode: Edge
+          cmdProbe/inputs:
+            command: kubectl get pods -n mlops-prod -l app=model-serving --no-headers | wc -l
+            comparator:
+              type: int
+              criteria: ">="
+              value: "2"
+          runProperties:
+            probeTimeout: 5
+            interval: 5
+            retry: 1
+---
+# ChaosExperiment Definition
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-delete
+  namespace: mlops-prod
+  labels:
+    name: pod-delete
+    app.kubernetes.io/part-of: litmus
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["create", "delete", "get", "list", "patch", "update"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get", "list"]
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["create", "get", "list", "patch", "update"]
+    - apiGroups: ["batch"]
+      resources: ["jobs"]
+      verbs: ["create", "delete", "get", "list"]
+    
+    image: "litmuschaos/go-runner:3.5.0"
+    imagePullPolicy: IfNotPresent
+    
+    args:
+    - -c
+    - ./experiments -name pod-delete
+    
+    command:
+    - /bin/bash
+    
+    env:
+    - name: TOTAL_CHAOS_DURATION
+      value: '60'
+    
+    - name: RAMP_TIME
+      value: ''
+    
+    - name: FORCE
+      value: 'false'
+    
+    - name: CHAOS_INTERVAL
+      value: '10'
+    
+    - name: PODS_AFFECTED_PERC
+      value: ''
+    
+    - name: TARGET_PODS
+      value: ''
+    
+    - name: SEQUENCE
+      value: 'parallel'
+    
+    labels:
+      name: pod-delete
+      app.kubernetes.io/part-of: litmus

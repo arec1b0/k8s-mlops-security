@@ -1,0 +1,133 @@
+---
+# Network Latency Experiment - Inject network delays
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: network-latency-chaos
+  namespace: mlops-prod
+  labels:
+    experiment: network-latency
+    target: model-serving
+spec:
+  appinfo:
+    appns: mlops-prod
+    applabel: 'app=model-serving'
+    appkind: deployment
+  
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  
+  experiments:
+  - name: pod-network-latency
+    spec:
+      components:
+        env:
+        # Network configuration
+        - name: NETWORK_INTERFACE
+          value: 'eth0'
+        
+        - name: NETWORK_LATENCY
+          value: '2000'  # 2000ms = 2 seconds delay
+        
+        - name: JITTER
+          value: '500'  # 500ms jitter
+        
+        - name: TOTAL_CHAOS_DURATION
+          value: '60'
+        
+        - name: CONTAINER_RUNTIME
+          value: 'containerd'
+        
+        - name: SOCKET_PATH
+          value: '/run/containerd/containerd.sock'
+        
+        - name: PODS_AFFECTED_PERC
+          value: '50'
+        
+        - name: TARGET_CONTAINER
+          value: 'model-server'
+        
+        # Destination filters
+        - name: DESTINATION_IPS
+          value: ''  # All destinations
+        
+        - name: DESTINATION_HOSTS
+          value: ''
+        
+        # Probes
+        probes:
+        - name: check-serving-latency
+          type: httpProbe
+          mode: Continuous
+          httpProbe/inputs:
+            url: http://fraud-detection-service/predict
+            method:
+              post:
+                body: '{"transaction_amount": 150.00}'
+                contentType: application/json
+                criteria: ==
+                responseCode: "200"
+                responseTimeout: 5000  # 5 seconds max
+          runProperties:
+            probeTimeout: 6
+            interval: 5
+            retry: 3
+        
+        - name: check-p95-latency
+          type: promProbe
+          mode: Continuous
+          promProbe/inputs:
+            endpoint: http://prometheus:9090
+            query: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[1m]))
+            comparator:
+              type: float
+              criteria: "<"
+              value: "3.0"  # p95 < 3 seconds acceptable with injected latency
+          runProperties:
+            probeTimeout: 5
+            interval: 10
+            retry: 2
+---
+# ChaosExperiment Definition
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-latency
+  namespace: mlops-prod
+  labels:
+    name: pod-network-latency
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["get", "list"]
+    - apiGroups: [""]
+      resources: ["pods/exec"]
+      verbs: ["create"]
+    
+    image: "litmuschaos/go-runner:3.5.0"
+    imagePullPolicy: IfNotPresent
+    
+    args:
+    - -c
+    - ./experiments -name pod-network-latency
+    
+    command:
+    - /bin/bash
+    
+    env:
+    - name: NETWORK_LATENCY
+      value: '2000'
+    
+    - name: JITTER
+      value: '0'
+    
+    - name: TOTAL_CHAOS_DURATION
+      value: '60'
+    
+    hostNetwork: true  # Required for network manipulation
+    
+    securityContext:
+      privileged: true  # Required for tc (traffic control)
