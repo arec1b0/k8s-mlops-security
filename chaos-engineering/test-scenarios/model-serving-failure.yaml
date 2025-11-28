@@ -1,0 +1,381 @@
+---
+# Model Serving Failure Scenario - Test HA and failover
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  name: model-serving-failure-test
+  namespace: litmus
+  labels:
+    scenario: serving-failure
+    test-type: availability
+spec:
+  entrypoint: serving-chaos-pipeline
+  serviceAccountName: litmus-admin
+  
+  arguments:
+    parameters:
+    - name: serving-namespace
+      value: mlops-prod
+    - name: serving-deployment
+      value: fraud-detection-serving
+    - name: request-rate
+      value: "100"  # 100 RPS
+    - name: test-duration
+      value: "300"  # 5 minutes
+  
+  templates:
+  # Main pipeline
+  - name: serving-chaos-pipeline
+    steps:
+    # Step 1: Setup load generation
+    - - name: deploy-load-generator
+        template: deploy-load-gen
+    
+    # Step 2: Baseline load test
+    - - name: baseline-load-test
+        template: run-load-test
+        arguments:
+          parameters:
+          - name: phase
+            value: "baseline"
+          - name: duration
+            value: "60"
+    
+    # Step 3: Multi-failure chaos
+    - - name: pod-failures
+        template: pod-delete-serving
+      - name: network-chaos
+        template: network-latency-serving
+      - name: resource-stress
+        template: cpu-stress-serving
+    
+    # Step 4: Load test during chaos
+    - - name: chaos-load-test
+        template: run-load-test
+        arguments:
+          parameters:
+          - name: phase
+            value: "during-chaos"
+          - name: duration
+            value: "180"
+    
+    # Step 5: Wait for recovery
+    - - name: wait-recovery
+        template: wait-template
+        arguments:
+          parameters:
+          - name: duration
+            value: "60"
+    
+    # Step 6: Post-chaos load test
+    - - name: recovery-load-test
+        template: run-load-test
+        arguments:
+          parameters:
+          - name: phase
+            value: "post-chaos"
+          - name: duration
+            value: "60"
+    
+    # Step 7: Analyze SLO compliance
+    - - name: analyze-slo
+        template: check-slo-compliance
+    
+    # Step 8: Cleanup
+    - - name: cleanup
+        template: cleanup-load-gen
+  
+  # Template definitions
+  - name: deploy-load-gen
+    resource:
+      action: create
+      manifest: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: load-generator
+          namespace: {{workflow.parameters.serving-namespace}}
+          labels:
+            app: load-generator
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: load-generator
+          template:
+            metadata:
+              labels:
+                app: load-generator
+            spec:
+              containers:
+              - name: vegeta
+                image: peterevans/vegeta:latest
+                command:
+                - sh
+                - -c
+                - |
+                  echo "POST http://{{workflow.parameters.serving-deployment}}/predict" > targets.txt
+                  echo "Content-Type: application/json" >> targets.txt
+                  echo "@/payload.json" >> targets.txt
+                  
+                  echo '{"transaction_amount": 150.00, "merchant_id": "12345"}' > payload.json
+                  
+                  vegeta attack -targets=targets.txt -rate={{workflow.parameters.request-rate}} -duration=0 | \
+                    vegeta encode > /results/results.bin
+                volumeMounts:
+                - name: results
+                  mountPath: /results
+                resources:
+                  requests:
+                    cpu: 500m
+                    memory: 512Mi
+                  limits:
+                    cpu: "1"
+                    memory: 1Gi
+              volumes:
+              - name: results
+                emptyDir: {}
+  
+  - name: run-load-test
+    inputs:
+      parameters:
+      - name: phase
+      - name: duration
+    script:
+      image: peterevans/vegeta:latest
+      command:
+      - sh
+      source: |
+        echo "Running load test ({{inputs.parameters.phase}})..."
+        
+        # Create request payload
+        cat > payload.json <<EOF
+        {"transaction_amount": 150.00, "merchant_id": "12345", "customer_id": "67890"}
+        EOF
+        
+        # Create targets file
+        cat > targets.txt <<EOF
+        POST http://{{workflow.parameters.serving-deployment}}.{{workflow.parameters.serving-namespace}}/predict
+        Content-Type: application/json
+        @payload.json
+        EOF
+        
+        # Run load test
+        vegeta attack \
+          -targets=targets.txt \
+          -rate={{workflow.parameters.request-rate}} \
+          -duration={{inputs.parameters.duration}}s \
+          -timeout=5s \
+          > results-{{inputs.parameters.phase}}.bin
+        
+        # Generate report
+        vegeta report results-{{inputs.parameters.phase}}.bin > report-{{inputs.parameters.phase}}.txt
+        vegeta report -type=json results-{{inputs.parameters.phase}}.bin > report-{{inputs.parameters.phase}}.json
+        
+        echo "=== Load Test Results ({{inputs.parameters.phase}}) ==="
+        cat report-{{inputs.parameters.phase}}.txt
+    
+    outputs:
+      artifacts:
+      - name: load-test-results-{{inputs.parameters.phase}}
+        path: /tmp/report-{{inputs.parameters.phase}}.json
+        archive:
+          none: {}
+  
+  - name: pod-delete-serving
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: serving-pod-delete
+          namespace: {{workflow.parameters.serving-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.serving-namespace}}
+            applabel: 'app=model-serving'
+            appkind: deployment
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-delete
+            spec:
+              components:
+                env:
+                - name: TOTAL_CHAOS_DURATION
+                  value: '120'
+                - name: CHAOS_INTERVAL
+                  value: '20'
+                - name: FORCE
+                  value: 'false'
+                - name: PODS_AFFECTED_PERC
+                  value: '33'  # 1 out of 3 pods
+  
+  - name: network-latency-serving
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: serving-network-latency
+          namespace: {{workflow.parameters.serving-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.serving-namespace}}
+            applabel: 'app=model-serving'
+            appkind: deployment
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-network-latency
+            spec:
+              components:
+                env:
+                - name: NETWORK_LATENCY
+                  value: '500'  # 500ms
+                - name: JITTER
+                  value: '200'
+                - name: TOTAL_CHAOS_DURATION
+                  value: '120'
+                - name: PODS_AFFECTED_PERC
+                  value: '50'
+  
+  - name: cpu-stress-serving
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: serving-cpu-stress
+          namespace: {{workflow.parameters.serving-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.serving-namespace}}
+            applabel: 'app=model-serving'
+            appkind: deployment
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-cpu-hog
+            spec:
+              components:
+                env:
+                - name: CPU_CORES
+                  value: '2'
+                - name: TOTAL_CHAOS_DURATION
+                  value: '120'
+                - name: PODS_AFFECTED_PERC
+                  value: '33'
+  
+  - name: check-slo-compliance
+    script:
+      image: python:3.11-slim
+      command:
+      - python
+      source: |
+        import json
+        
+        print("Analyzing SLO compliance...")
+        
+        # Define SLOs
+        SLO_AVAILABILITY = 99.9  # 99.9%
+        SLO_P95_LATENCY = 500    # 500ms
+        SLO_P99_LATENCY = 1000   # 1000ms
+        SLO_ERROR_RATE = 0.1     # 0.1%
+        
+        phases = ['baseline', 'during-chaos', 'post-chaos']
+        results = {}
+        
+        for phase in phases:
+            try:
+                with open(f'/tmp/report-{phase}.json', 'r') as f:
+                    data = json.load(f)
+                
+                # Extract metrics
+                success_rate = data.get('success', 0) * 100
+                p95_latency_ns = data.get('latencies', {}).get('95th', 0)
+                p99_latency_ns = data.get('latencies', {}).get('99th', 0)
+                error_rate = (1 - data.get('success', 0)) * 100
+                
+                # Convert nanoseconds to milliseconds
+                p95_latency_ms = p95_latency_ns / 1_000_000
+                p99_latency_ms = p99_latency_ns / 1_000_000
+                
+                results[phase] = {
+                    'availability': success_rate,
+                    'p95_latency_ms': p95_latency_ms,
+                    'p99_latency_ms': p99_latency_ms,
+                    'error_rate': error_rate
+                }
+                
+                print(f"\n=== {phase.upper()} ===")
+                print(f"Availability: {success_rate:.2f}% (SLO: {SLO_AVAILABILITY}%)")
+                print(f"P95 Latency: {p95_latency_ms:.2f}ms (SLO: {SLO_P95_LATENCY}ms)")
+                print(f"P99 Latency: {p99_latency_ms:.2f}ms (SLO: {SLO_P99_LATENCY}ms)")
+                print(f"Error Rate: {error_rate:.2f}% (SLO: {SLO_ERROR_RATE}%)")
+                
+            except Exception as e:
+                print(f"ERROR reading {phase} results: {e}")
+                continue
+        
+        # Validate SLOs
+        print("\n=== SLO COMPLIANCE ===")
+        
+        all_pass = True
+        
+        # During chaos, we allow degraded performance but must stay above minimum
+        chaos_results = results.get('during-chaos', {})
+        
+        if chaos_results.get('availability', 0) < 95.0:  # Minimum 95% during chaos
+            print(f"❌ FAIL: Availability during chaos: {chaos_results.get('availability', 0):.2f}% < 95%")
+            all_pass = False
+        else:
+            print(f"✅ PASS: Availability during chaos: {chaos_results.get('availability', 0):.2f}%")
+        
+        if chaos_results.get('p99_latency_ms', 0) > 5000:  # Max 5s p99 during chaos
+            print(f"❌ FAIL: P99 latency during chaos: {chaos_results.get('p99_latency_ms', 0):.2f}ms > 5000ms")
+            all_pass = False
+        else:
+            print(f"✅ PASS: P99 latency during chaos: {chaos_results.get('p99_latency_ms', 0):.2f}ms")
+        
+        # Post-chaos must return to normal SLOs
+        post_results = results.get('post-chaos', {})
+        
+        if post_results.get('availability', 0) < SLO_AVAILABILITY:
+            print(f"❌ FAIL: Post-chaos availability: {post_results.get('availability', 0):.2f}% < {SLO_AVAILABILITY}%")
+            all_pass = False
+        else:
+            print(f"✅ PASS: Post-chaos availability: {post_results.get('availability', 0):.2f}%")
+        
+        if post_results.get('p95_latency_ms', 0) > SLO_P95_LATENCY:
+            print(f"❌ FAIL: Post-chaos P95 latency: {post_results.get('p95_latency_ms', 0):.2f}ms > {SLO_P95_LATENCY}ms")
+            all_pass = False
+        else:
+            print(f"✅ PASS: Post-chaos P95 latency: {post_results.get('p95_latency_ms', 0):.2f}ms")
+        
+        if all_pass:
+            print("\n🎉 All SLOs met!")
+            exit(0)
+        else:
+            print("\n⚠️  Some SLOs were not met")
+            exit(1)
+  
+  - name: cleanup-load-gen
+    resource:
+      action: delete
+      manifest: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: load-generator
+          namespace: {{workflow.parameters.serving-namespace}}
+  
+  - name: wait-template
+    inputs:
+      parameters:
+      - name: duration
+    suspend:
+      duration: "{{inputs.parameters.duration}}s"

@@ -1,0 +1,352 @@
+---
+# Training Interruption Scenario - Test checkpoint recovery
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  name: training-interruption-test
+  namespace: litmus
+  labels:
+    scenario: training-interruption
+    test-type: resilience
+spec:
+  entrypoint: training-chaos-pipeline
+  serviceAccountName: litmus-admin
+  
+  arguments:
+    parameters:
+    - name: training-namespace
+      value: mlops-prod
+    - name: training-job-name
+      value: ml-training-job
+    - name: checkpoint-interval
+      value: "300"  # 5 minutes
+  
+  templates:
+  # Main pipeline
+  - name: training-chaos-pipeline
+    steps:
+    # Step 1: Deploy training job with checkpointing
+    - - name: deploy-training-job
+        template: deploy-training
+    
+    # Step 2: Wait for training to start
+    - - name: wait-for-training-start
+        template: wait-job-start
+    
+    # Step 3: Collect initial metrics
+    - - name: collect-metrics-before
+        template: collect-training-metrics
+        arguments:
+          parameters:
+          - name: phase
+            value: "before-chaos"
+    
+    # Step 4: Interrupt training (pod delete)
+    - - name: interrupt-training
+        template: pod-delete-training
+    
+    # Step 5: Wait for automatic restart
+    - - name: wait-for-restart
+        template: wait-template
+        arguments:
+          parameters:
+          - name: duration
+            value: "120"
+    
+    # Step 6: Verify checkpoint recovery
+    - - name: verify-checkpoint-recovery
+        template: verify-checkpoint
+    
+    # Step 7: Collect post-chaos metrics
+    - - name: collect-metrics-after
+        template: collect-training-metrics
+        arguments:
+          parameters:
+          - name: phase
+            value: "after-chaos"
+    
+    # Step 8: Compare metrics and validate
+    - - name: validate-training-recovery
+        template: validate-recovery
+    
+    # Step 9: Cleanup
+    - - name: cleanup
+        template: cleanup-job
+  
+  # Template definitions
+  - name: deploy-training
+    resource:
+      action: create
+      manifest: |
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: {{workflow.parameters.training-job-name}}
+          namespace: {{workflow.parameters.training-namespace}}
+          labels:
+            app: ml-training
+            test: chaos-resilience
+        spec:
+          backoffLimit: 3
+          template:
+            metadata:
+              labels:
+                app: ml-training
+            spec:
+              serviceAccountName: ml-training-sa
+              restartPolicy: OnFailure
+              containers:
+              - name: trainer
+                image: ml-training:v1.0.0
+                command:
+                - python
+                - train.py
+                args:
+                - --checkpoint-dir=/checkpoints
+                - --checkpoint-interval={{workflow.parameters.checkpoint-interval}}
+                - --resume-from-checkpoint=true
+                - --epochs=100
+                env:
+                - name: MLFLOW_TRACKING_URI
+                  value: "http://mlflow:5000"
+                - name: EXPERIMENT_NAME
+                  value: "chaos-resilience-test"
+                volumeMounts:
+                - name: checkpoint-storage
+                  mountPath: /checkpoints
+                - name: training-data
+                  mountPath: /data
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: 8Gi
+                  limits:
+                    cpu: "4"
+                    memory: 16Gi
+              volumes:
+              - name: checkpoint-storage
+                persistentVolumeClaim:
+                  claimName: checkpoint-pvc
+              - name: training-data
+                persistentVolumeClaim:
+                  claimName: training-data-pvc
+  
+  - name: wait-job-start
+    script:
+      image: bitnami/kubectl:latest
+      command:
+      - bash
+      source: |
+        echo "Waiting for training job to start..."
+        
+        for i in {1..60}; do
+          ACTIVE=$(kubectl get job {{workflow.parameters.training-job-name}} \
+            -n {{workflow.parameters.training-namespace}} \
+            -o jsonpath='{.status.active}')
+          
+          if [ "$ACTIVE" = "1" ]; then
+            echo "Training job started!"
+            
+            # Wait additional 2 minutes for initial training
+            echo "Waiting 2 minutes for initial training progress..."
+            sleep 120
+            exit 0
+          fi
+          
+          echo "Attempt $i/60: Job not active yet..."
+          sleep 5
+        done
+        
+        echo "ERROR: Training job did not start"
+        exit 1
+  
+  - name: collect-training-metrics
+    inputs:
+      parameters:
+      - name: phase
+    script:
+      image: curlimages/curl:latest
+      command:
+      - sh
+      source: |
+        echo "Collecting training metrics ({{inputs.parameters.phase}})..."
+        
+        # Get current epoch from MLflow
+        EXPERIMENT_ID=$(curl -s http://mlflow:5000/api/2.0/mlflow/experiments/get-by-name?experiment_name=chaos-resilience-test | jq -r '.experiment.experiment_id')
+        
+        RUNS=$(curl -s "http://mlflow:5000/api/2.0/mlflow/runs/search?experiment_ids=$EXPERIMENT_ID" | jq -r '.runs[0]')
+        
+        CURRENT_EPOCH=$(echo $RUNS | jq -r '.data.metrics[] | select(.key=="epoch") | .value')
+        LOSS=$(echo $RUNS | jq -r '.data.metrics[] | select(.key=="loss") | .value')
+        
+        echo "Phase: {{inputs.parameters.phase}}"
+        echo "Current Epoch: $CURRENT_EPOCH"
+        echo "Loss: $LOSS"
+        
+        # Save to artifact
+        echo "$CURRENT_EPOCH" > /tmp/epoch-{{inputs.parameters.phase}}.txt
+        echo "$LOSS" > /tmp/loss-{{inputs.parameters.phase}}.txt
+    
+    outputs:
+      artifacts:
+      - name: metrics-{{inputs.parameters.phase}}
+        path: /tmp/
+        archive:
+          none: {}
+  
+  - name: pod-delete-training
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: training-pod-delete
+          namespace: {{workflow.parameters.training-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.training-namespace}}
+            applabel: 'job-name={{workflow.parameters.training-job-name}}'
+            appkind: job
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-delete
+            spec:
+              components:
+                env:
+                - name: TOTAL_CHAOS_DURATION
+                  value: '10'
+                - name: FORCE
+                  value: 'true'  # Force kill to simulate crash
+                - name: CHAOS_INTERVAL
+                  value: '10'
+  
+  - name: verify-checkpoint
+    script:
+      image: bitnami/kubectl:latest
+      command:
+      - bash
+      source: |
+        echo "Verifying checkpoint recovery..."
+        
+        # Wait for new pod to start
+        for i in {1..30}; do
+          POD=$(kubectl get pods -n {{workflow.parameters.training-namespace}} \
+            -l job-name={{workflow.parameters.training-job-name}} \
+            --field-selector=status.phase=Running \
+            -o jsonpath='{.items[0].metadata.name}')
+          
+          if [ ! -z "$POD" ]; then
+            echo "New training pod: $POD"
+            break
+          fi
+          
+          echo "Waiting for pod to restart... ($i/30)"
+          sleep 10
+        done
+        
+        if [ -z "$POD" ]; then
+          echo "ERROR: Training pod did not restart"
+          exit 1
+        fi
+        
+        # Check if checkpoint was loaded
+        sleep 30  # Wait for training to initialize
+        
+        LOGS=$(kubectl logs -n {{workflow.parameters.training-namespace}} $POD --tail=50)
+        
+        if echo "$LOGS" | grep -q "Loaded checkpoint from epoch"; then
+          echo "SUCCESS: Checkpoint loaded!"
+          echo "$LOGS" | grep "Loaded checkpoint"
+        else
+          echo "WARNING: Could not verify checkpoint loading from logs"
+          echo "Recent logs:"
+          echo "$LOGS"
+        fi
+  
+  - name: validate-recovery
+    script:
+      image: python:3.11-slim
+      command:
+      - python
+      source: |
+        import json
+        
+        print("Validating training recovery...")
+        
+        # Read metrics from artifacts
+        try:
+            with open('/tmp/epoch-before-chaos.txt', 'r') as f:
+                epoch_before = float(f.read().strip())
+            
+            with open('/tmp/epoch-after-chaos.txt', 'r') as f:
+                epoch_after = float(f.read().strip())
+            
+            with open('/tmp/loss-before-chaos.txt', 'r') as f:
+                loss_before = float(f.read().strip())
+            
+            with open('/tmp/loss-after-chaos.txt', 'r') as f:
+                loss_after = float(f.read().strip())
+        except Exception as e:
+            print(f"ERROR reading metrics: {e}")
+            exit(1)
+        
+        print(f"Epoch before chaos: {epoch_before}")
+        print(f"Epoch after chaos: {epoch_after}")
+        print(f"Loss before chaos: {loss_before}")
+        print(f"Loss after chaos: {loss_after}")
+        
+        # Validation criteria
+        epoch_diff = abs(epoch_after - epoch_before)
+        loss_diff = abs(loss_after - loss_before)
+        
+        # Training should resume from checkpoint (epoch difference < 2)
+        if epoch_diff > 2:
+            print(f"FAIL: Large epoch gap ({epoch_diff}). Checkpoint may not have loaded.")
+            exit(1)
+        
+        # Loss should be improving or stable
+        if loss_after > loss_before * 1.5:
+            print(f"FAIL: Loss increased significantly ({loss_before} -> {loss_after})")
+            exit(1)
+        
+        print("PASS: Training recovered successfully from interruption!")
+        print(f"  - Epoch continuity maintained (diff: {epoch_diff})")
+        print(f"  - Loss trajectory stable (diff: {loss_diff:.4f})")
+        
+        exit(0)
+  
+  - name: cleanup-job
+    resource:
+      action: delete
+      manifest: |
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: {{workflow.parameters.training-job-name}}
+          namespace: {{workflow.parameters.training-namespace}}
+  
+  - name: wait-template
+    inputs:
+      parameters:
+      - name: duration
+    suspend:
+      duration: "{{inputs.parameters.duration}}s"
+---
+# PVC for checkpoints
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: checkpoint-pvc
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    data-type: checkpoints
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: fast-ssd
+  resources:
+    requests:
+      storage: 20Gi

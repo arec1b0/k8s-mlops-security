@@ -1,0 +1,339 @@
+---
+# Data Pipeline Chaos - Test data ingestion resilience
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  name: data-pipeline-chaos-test
+  namespace: litmus
+  labels:
+    scenario: data-pipeline
+    test-type: data-integrity
+spec:
+  entrypoint: data-chaos-pipeline
+  serviceAccountName: litmus-admin
+  
+  arguments:
+    parameters:
+    - name: data-namespace
+      value: mlops-prod
+    - name: ingestion-rate
+      value: "1000"  # Records per second
+  
+  templates:
+  - name: data-chaos-pipeline
+    steps:
+    # Step 1: Setup data generator
+    - - name: deploy-data-generator
+        template: deploy-data-gen
+    
+    # Step 2: Baseline ingestion test
+    - - name: baseline-ingestion
+        template: measure-ingestion
+        arguments:
+          parameters:
+          - name: phase
+            value: "baseline"
+          - name: duration
+            value: "60"
+    
+    # Step 3: Database chaos
+    - - name: database-pod-delete
+        template: postgres-pod-delete
+      - name: storage-io-stress
+        template: storage-stress
+    
+    # Step 4: Chaos ingestion test
+    - - name: chaos-ingestion
+        template: measure-ingestion
+        arguments:
+          parameters:
+          - name: phase
+            value: "during-chaos"
+          - name: duration
+            value: "120"
+    
+    # Step 5: Wait for recovery
+    - - name: wait-recovery
+        template: wait-template
+        arguments:
+          parameters:
+          - name: duration
+            value: "60"
+    
+    # Step 6: Post-chaos test
+    - - name: post-chaos-ingestion
+        template: measure-ingestion
+        arguments:
+          parameters:
+          - name: phase
+            value: "post-chaos"
+          - name: duration
+            value: "60"
+    
+    # Step 7: Validate data integrity
+    - - name: validate-data-integrity
+        template: check-data-integrity
+    
+    # Step 8: Cleanup
+    - - name: cleanup
+        template: cleanup-data-gen
+  
+  - name: deploy-data-gen
+    resource:
+      action: create
+      manifest: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: data-generator
+          namespace: {{workflow.parameters.data-namespace}}
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: data-generator
+          template:
+            metadata:
+              labels:
+                app: data-generator
+            spec:
+              containers:
+              - name: generator
+                image: python:3.11-slim
+                command:
+                - python
+                - -c
+                - |
+                  import psycopg2
+                  import time
+                  import random
+                  import json
+                  from datetime import datetime
+                  
+                  conn = psycopg2.connect(
+                      host="postgres",
+                      database="mlops",
+                      user="postgres",
+                      password="password"
+                  )
+                  cur = conn.cursor()
+                  
+                  # Create table if not exists
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS ingestion_test (
+                          id SERIAL PRIMARY KEY,
+                          timestamp TIMESTAMP,
+                          value FLOAT,
+                          metadata JSONB,
+                          checksum VARCHAR(64)
+                      )
+                  """)
+                  conn.commit()
+                  
+                  rate = {{workflow.parameters.ingestion-rate}}
+                  interval = 1.0 / rate
+                  
+                  count = 0
+                  while True:
+                      try:
+                          value = random.random()
+                          metadata = json.dumps({"source": "chaos-test", "count": count})
+                          checksum = hashlib.sha256(f"{value}{metadata}".encode()).hexdigest()
+                          
+                          cur.execute("""
+                              INSERT INTO ingestion_test (timestamp, value, metadata, checksum)
+                              VALUES (%s, %s, %s, %s)
+                          """, (datetime.now(), value, metadata, checksum))
+                          
+                          if count % 100 == 0:
+                              conn.commit()
+                          
+                          count += 1
+                          time.sleep(interval)
+                      
+                      except Exception as e:
+                          print(f"Error: {e}")
+                          conn.rollback()
+                          time.sleep(1)
+                env:
+                - name: PGHOST
+                  value: postgres
+                - name: PGDATABASE
+                  value: mlops
+                resources:
+                  requests:
+                    cpu: 200m
+                    memory: 256Mi
+  
+  - name: measure-ingestion
+    inputs:
+      parameters:
+      - name: phase
+      - name: duration
+    script:
+      image: postgres:15
+      command:
+      - bash
+      source: |
+        echo "Measuring ingestion ({{inputs.parameters.phase}})..."
+        
+        # Record start count
+        START_COUNT=$(psql -h postgres -U postgres -d mlops -t -c "SELECT COUNT(*) FROM ingestion_test")
+        START_TIME=$(date +%s)
+        
+        echo "Start count: $START_COUNT"
+        
+        # Wait for duration
+        sleep {{inputs.parameters.duration}}
+        
+        # Record end count
+        END_COUNT=$(psql -h postgres -U postgres -d mlops -t -c "SELECT COUNT(*) FROM ingestion_test")
+        END_TIME=$(date +%s)
+        
+        echo "End count: $END_COUNT"
+        
+        # Calculate metrics
+        RECORDS_INGESTED=$((END_COUNT - START_COUNT))
+        DURATION=$((END_TIME - START_TIME))
+        RATE=$((RECORDS_INGESTED / DURATION))
+        
+        echo "=== Ingestion Metrics ({{inputs.parameters.phase}}) ==="
+        echo "Records ingested: $RECORDS_INGESTED"
+        echo "Duration: $DURATION seconds"
+        echo "Rate: $RATE records/second"
+        
+        # Save metrics
+        echo "$RECORDS_INGESTED" > /tmp/records-{{inputs.parameters.phase}}.txt
+        echo "$RATE" > /tmp/rate-{{inputs.parameters.phase}}.txt
+      
+      env:
+      - name: PGPASSWORD
+        value: password
+    
+    outputs:
+      artifacts:
+      - name: ingestion-metrics-{{inputs.parameters.phase}}
+        path: /tmp/
+        archive:
+          none: {}
+  
+  - name: postgres-pod-delete
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: postgres-pod-delete
+          namespace: {{workflow.parameters.data-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.data-namespace}}
+            applabel: 'app=postgres'
+            appkind: deployment
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-delete
+            spec:
+              components:
+                env:
+                - name: TOTAL_CHAOS_DURATION
+                  value: '60'
+                - name: CHAOS_INTERVAL
+                  value: '30'
+                - name: FORCE
+                  value: 'false'
+  
+  - name: storage-stress
+    resource:
+      action: create
+      manifest: |
+        apiVersion: litmuschaos.io/v1alpha1
+        kind: ChaosEngine
+        metadata:
+          name: storage-io-stress
+          namespace: {{workflow.parameters.data-namespace}}
+        spec:
+          appinfo:
+            appns: {{workflow.parameters.data-namespace}}
+            applabel: 'app=postgres'
+            appkind: deployment
+          engineState: active
+          chaosServiceAccount: litmus-admin
+          experiments:
+          - name: pod-io-stress
+            spec:
+              components:
+                env:
+                - name: FILESYSTEM_UTILIZATION_PERCENTAGE
+                  value: '50'
+                - name: TOTAL_CHAOS_DURATION
+                  value: '60'
+  
+  - name: check-data-integrity
+    script:
+      image: postgres:15
+      command:
+      - bash
+      source: |
+        echo "Checking data integrity..."
+        
+        # Count total records
+        TOTAL=$(psql -h postgres -U postgres -d mlops -t -c "SELECT COUNT(*) FROM ingestion_test")
+        echo "Total records: $TOTAL"
+        
+        # Check for duplicates
+        DUPES=$(psql -h postgres -U postgres -d mlops -t -c "
+            SELECT COUNT(*) FROM (
+                SELECT checksum, COUNT(*) 
+                FROM ingestion_test 
+                GROUP BY checksum 
+                HAVING COUNT(*) > 1
+            ) AS dupes
+        ")
+        echo "Duplicate records: $DUPES"
+        
+        # Check for null values
+        NULLS=$(psql -h postgres -U postgres -d mlops -t -c "
+            SELECT COUNT(*) FROM ingestion_test 
+            WHERE timestamp IS NULL OR value IS NULL OR checksum IS NULL
+        ")
+        echo "Null records: $NULLS"
+        
+        # Validate checksums
+        INVALID_CHECKSUMS=$(psql -h postgres -U postgres -d mlops -t -c "
+            SELECT COUNT(*) FROM ingestion_test 
+            WHERE checksum != encode(sha256((value::text || metadata::text)::bytea), 'hex')
+        ")
+        echo "Invalid checksums: $INVALID_CHECKSUMS"
+        
+        # Final validation
+        if [ "$DUPES" -gt 0 ] || [ "$NULLS" -gt 0 ] || [ "$INVALID_CHECKSUMS" -gt 0 ]; then
+            echo "❌ FAIL: Data integrity issues found"
+            exit 1
+        else
+            echo "✅ PASS: Data integrity validated"
+            exit 0
+        fi
+      
+      env:
+      - name: PGPASSWORD
+        value: password
+  
+  - name: cleanup-data-gen
+    resource:
+      action: delete
+      manifest: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: data-generator
+          namespace: {{workflow.parameters.data-namespace}}
+  
+  - name: wait-template
+    inputs:
+      parameters:
+      - name: duration
+    suspend:
+      duration: "{{inputs.parameters.duration}}s"
