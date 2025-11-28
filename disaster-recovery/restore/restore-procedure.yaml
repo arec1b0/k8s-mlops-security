@@ -1,0 +1,92 @@
+---
+# Manual restore from specific backup
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: mlops-prod-restore-20241128
+  namespace: velero
+  labels:
+    component: restore
+    environment: production
+spec:
+  backupName: mlops-prod-full-daily-20241128020000
+  includedNamespaces:
+  - mlops-prod
+  excludedResources:
+  - nodes
+  - events
+  - events.events.k8s.io
+  - backups.velero.io
+  - restores.velero.io
+  includeClusterResources: null
+  namespaceMapping:
+    # Optional: restore to different namespace
+    # mlops-prod: mlops-prod-restored
+  restorePVs: true
+  preserveNodePorts: true
+  existingResourcePolicy: update
+  itemOperationTimeout: 4h
+  hooks:
+    resources:
+    - name: postgres-restore-hook
+      includedNamespaces:
+      - mlops-prod
+      labelSelector:
+        matchLabels:
+          app: postgres
+      postHooks:
+      - exec:
+          command:
+          - /bin/bash
+          - -c
+          - |
+            if [ -f /tmp/backup.sql ]; then
+              psql -U postgres mlops < /tmp/backup.sql
+              rm -f /tmp/backup.sql
+            fi
+          container: postgres
+          waitTimeout: 10m
+          execTimeout: 30m
+          onError: Continue
+---
+# Restore with resource filtering
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: model-serving-only-restore
+  namespace: velero
+  labels:
+    component: restore
+    restore-type: selective
+spec:
+  backupName: mlops-prod-full-daily-20241128020000
+  includedNamespaces:
+  - mlops-prod
+  labelSelector:
+    matchLabels:
+      app: model-serving
+  restorePVs: true
+  existingResourcePolicy: update
+---
+# Restore to alternative cluster
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: disaster-recovery-restore
+  namespace: velero
+  labels:
+    component: restore
+    restore-type: dr
+  annotations:
+    description: "Full cluster restore to DR site"
+spec:
+  backupName: cluster-resources-daily-20241128010000
+  includedNamespaces:
+  - '*'
+  includeClusterResources: true
+  restorePVs: true
+  preserveNodePorts: false  # Different cluster
+  namespaceMapping:
+    mlops-prod: mlops-prod
+    mlops-staging: mlops-staging
+  existingResourcePolicy: none  # Fail if resource exists

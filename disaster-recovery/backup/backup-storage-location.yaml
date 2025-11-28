@@ -1,0 +1,93 @@
+---
+# AWS S3 Backup Storage Location
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata:
+  name: default
+  namespace: velero
+  labels:
+    component: backup
+spec:
+  provider: aws
+  objectStorage:
+    bucket: mlops-velero-backups
+    prefix: kubernetes
+  config:
+    region: us-west-2
+    s3ForcePathStyle: "false"
+    s3Url: https://s3.us-west-2.amazonaws.com
+    # Server-side encryption
+    serverSideEncryption: AES256
+    # KMS encryption (optional)
+    # kmsKeyId: arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012
+  credential:
+    name: cloud-credentials
+    key: cloud
+  # Backup retention
+  default: true
+  accessMode: ReadWrite
+  backupSyncPeriod: 1m
+---
+# GCP GCS Backup Storage Location (alternative)
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata:
+  name: gcp-backup
+  namespace: velero
+  labels:
+    component: backup
+    provider: gcp
+spec:
+  provider: gcp
+  objectStorage:
+    bucket: mlops-velero-backups-gcp
+    prefix: kubernetes
+  config:
+    serviceAccount: velero-backup-sa@project-id.iam.gserviceaccount.com
+  credential:
+    name: cloud-credentials-gcp
+    key: cloud
+  accessMode: ReadWrite
+  backupSyncPeriod: 1m
+---
+# Azure Blob Backup Storage Location (alternative)
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata:
+  name: azure-backup
+  namespace: velero
+  labels:
+    component: backup
+    provider: azure
+spec:
+  provider: azure
+  objectStorage:
+    bucket: velero-backups
+    prefix: kubernetes
+  config:
+    resourceGroup: mlops-backup-rg
+    storageAccount: mlopsvelerobackups
+    storageAccountKeyEnvVar: AZURE_STORAGE_ACCOUNT_ACCESS_KEY
+  credential:
+    name: cloud-credentials-azure
+    key: cloud
+  accessMode: ReadWrite
+  backupSyncPeriod: 1m
+---
+# Volume Snapshot Location (AWS EBS)
+apiVersion: velero.io/v1
+kind: VolumeSnapshotLocation
+metadata:
+  name: default
+  namespace: velero
+  labels:
+    component: backup
+spec:
+  provider: aws
+  config:
+    region: us-west-2
+    # For encrypted volumes
+    # enableSharedConfig: "true"
+  credential:
+    name: cloud-credentials
+    key: cloud

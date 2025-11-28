@@ -1,0 +1,218 @@
+---
+# Production namespace - hourly configuration backup
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: mlops-prod-config-hourly
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: config
+    environment: production
+spec:
+  schedule: "0 * * * *"  # Every hour at :00
+  template:
+    includedNamespaces:
+    - mlops-prod
+    excludedResources:
+    - events
+    - events.events.k8s.io
+    includeClusterResources: false
+    storageLocation: default
+    ttl: 168h  # 7 days retention
+    snapshotVolumes: false  # Config only, no volumes
+    labelSelector:
+      matchExpressions:
+      - key: backup
+        operator: In
+        values:
+        - required
+        - critical
+---
+# Production namespace - daily full backup
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: mlops-prod-full-daily
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: full
+    environment: production
+spec:
+  schedule: "0 2 * * *"  # 2 AM UTC daily
+  template:
+    includedNamespaces:
+    - mlops-prod
+    excludedResources:
+    - events
+    - events.events.k8s.io
+    - pods
+    - replicasets.apps
+    includeClusterResources: false
+    storageLocation: default
+    ttl: 720h  # 30 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: true
+    hooks:
+      resources:
+      - name: postgres-backup-hook
+        includedNamespaces:
+        - mlops-prod
+        labelSelector:
+          matchLabels:
+            app: postgres
+        pre:
+        - exec:
+            command:
+            - /bin/bash
+            - -c
+            - pg_dump -U postgres mlops > /tmp/backup.sql
+            container: postgres
+            timeout: 5m
+            onError: Fail
+        post:
+        - exec:
+            command:
+            - /bin/bash
+            - -c
+            - rm -f /tmp/backup.sql
+            container: postgres
+            timeout: 1m
+---
+# Production namespace - weekly archive backup
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: mlops-prod-weekly-archive
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: archive
+    environment: production
+spec:
+  schedule: "0 3 * * 0"  # 3 AM UTC every Sunday
+  template:
+    includedNamespaces:
+    - mlops-prod
+    excludedResources:
+    - events
+    - events.events.k8s.io
+    includeClusterResources: true
+    storageLocation: default
+    ttl: 2160h  # 90 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: true
+    labelSelector:
+      matchExpressions:
+      - key: backup
+        operator: In
+        values:
+        - required
+        - critical
+        - archive
+---
+# Staging namespace - daily backup
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: mlops-staging-daily
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: full
+    environment: staging
+spec:
+  schedule: "0 3 * * *"  # 3 AM UTC daily
+  template:
+    includedNamespaces:
+    - mlops-staging
+    excludedResources:
+    - events
+    - events.events.k8s.io
+    - pods
+    - replicasets.apps
+    includeClusterResources: false
+    storageLocation: default
+    ttl: 336h  # 14 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: true
+---
+# Dev namespace - daily backup (shorter retention)
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: mlops-dev-daily
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: full
+    environment: development
+spec:
+  schedule: "0 4 * * *"  # 4 AM UTC daily
+  template:
+    includedNamespaces:
+    - mlops-dev
+    excludedResources:
+    - events
+    - events.events.k8s.io
+    - pods
+    - replicasets.apps
+    includeClusterResources: false
+    storageLocation: default
+    ttl: 168h  # 7 days retention
+    snapshotVolumes: true
+    defaultVolumesToRestic: true
+---
+# Cluster-wide backup (RBAC, CRDs, Namespaces)
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: cluster-resources-daily
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: cluster
+spec:
+  schedule: "0 1 * * *"  # 1 AM UTC daily
+  template:
+    includedNamespaces:
+    - '*'
+    includedResources:
+    - namespaces
+    - clusterroles
+    - clusterrolebindings
+    - customresourcedefinitions
+    - priorityclasses
+    - storageclasses
+    - volumesnapshotclasses
+    includeClusterResources: true
+    storageLocation: default
+    ttl: 720h  # 30 days retention
+    snapshotVolumes: false
+---
+# Model artifacts backup (PVCs only)
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: model-artifacts-backup
+  namespace: velero
+  labels:
+    component: backup
+    schedule-type: volumes
+    data-type: models
+spec:
+  schedule: "*/15 * * * *"  # Every 15 minutes
+  template:
+    includedNamespaces:
+    - mlops-prod
+    includedResources:
+    - persistentvolumeclaims
+    - persistentvolumes
+    labelSelector:
+      matchLabels:
+        data-type: model-output
+    storageLocation: default
+    ttl: 72h  # 3 days retention (frequent backups)
+    snapshotVolumes: true
+    defaultVolumesToRestic: true

@@ -1,0 +1,210 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-validation-tests
+  namespace: velero
+  labels:
+    component: validation
+data:
+  validate-restore.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    
+    # Colors
+    GREEN='\033[0;32m'
+    RED='\033[0;31m'
+    YELLOW='\033[1;33m'
+    NC='\033[0m'
+    
+    NAMESPACE=${1:-mlops-prod}
+    
+    echo "=========================================="
+    echo "Backup Restore Validation"
+    echo "Namespace: $NAMESPACE"
+    echo "=========================================="
+    echo ""
+    
+    # Test 1: Verify namespace exists
+    echo -n "Test 1: Namespace existence... "
+    if kubectl get namespace $NAMESPACE > /dev/null 2>&1; then
+        echo -e "${GREEN}PASS${NC}"
+    else
+        echo -e "${RED}FAIL${NC}"
+        exit 1
+    fi
+    
+    # Test 2: Verify all deployments are ready
+    echo -n "Test 2: Deployments ready... "
+    TOTAL_DEPLOYMENTS=$(kubectl get deployments -n $NAMESPACE --no-headers | wc -l)
+    READY_DEPLOYMENTS=$(kubectl get deployments -n $NAMESPACE -o json | \
+        jq '[.items[] | select(.status.readyReplicas == .status.replicas)] | length')
+    
+    if [ "$TOTAL_DEPLOYMENTS" -eq "$READY_DEPLOYMENTS" ]; then
+        echo -e "${GREEN}PASS${NC} ($READY_DEPLOYMENTS/$TOTAL_DEPLOYMENTS)"
+    else
+        echo -e "${RED}FAIL${NC} ($READY_DEPLOYMENTS/$TOTAL_DEPLOYMENTS)"
+        kubectl get deployments -n $NAMESPACE
+        exit 1
+    fi
+    
+    # Test 3: Verify StatefulSets are ready
+    echo -n "Test 3: StatefulSets ready... "
+    TOTAL_STS=$(kubectl get statefulsets -n $NAMESPACE --no-headers | wc -l)
+    
+    if [ "$TOTAL_STS" -eq 0 ]; then
+        echo -e "${YELLOW}SKIP${NC} (no statefulsets)"
+    else
+        READY_STS=$(kubectl get statefulsets -n $NAMESPACE -o json | \
+            jq '[.items[] | select(.status.readyReplicas == .status.replicas)] | length')
+        
+        if [ "$TOTAL_STS" -eq "$READY_STS" ]; then
+            echo -e "${GREEN}PASS${NC} ($READY_STS/$TOTAL_STS)"
+        else
+            echo -e "${RED}FAIL${NC} ($READY_STS/$TOTAL_STS)"
+            kubectl get statefulsets -n $NAMESPACE
+            exit 1
+        fi
+    fi
+    
+    # Test 4: Verify PVCs are bound
+    echo -n "Test 4: PVCs bound... "
+    TOTAL_PVCS=$(kubectl get pvc -n $NAMESPACE --no-headers | wc -l)
+    BOUND_PVCS=$(kubectl get pvc -n $NAMESPACE --no-headers | grep Bound | wc -l)
+    
+    if [ "$TOTAL_PVCS" -eq "$BOUND_PVCS" ]; then
+        echo -e "${GREEN}PASS${NC} ($BOUND_PVCS/$TOTAL_PVCS)"
+    else
+        echo -e "${RED}FAIL${NC} ($BOUND_PVCS/$TOTAL_PVCS)"
+        kubectl get pvc -n $NAMESPACE
+        exit 1
+    fi
+    
+    # Test 5: Verify Services exist
+    echo -n "Test 5: Services exist... "
+    TOTAL_SERVICES=$(kubectl get services -n $NAMESPACE --no-headers | wc -l)
+    
+    if [ "$TOTAL_SERVICES" -gt 0 ]; then
+        echo -e "${GREEN}PASS${NC} ($TOTAL_SERVICES services)"
+    else
+        echo -e "${RED}FAIL${NC} (no services found)"
+        exit 1
+    fi
+    
+    # Test 6: Verify ConfigMaps restored
+    echo -n "Test 6: ConfigMaps exist... "
+    TOTAL_CMS=$(kubectl get configmaps -n $NAMESPACE --no-headers | wc -l)
+    
+    if [ "$TOTAL_CMS" -gt 0 ]; then
+        echo -e "${GREEN}PASS${NC} ($TOTAL_CMS configmaps)"
+    else
+        echo -e "${YELLOW}WARN${NC} (no configmaps found)"
+    fi
+    
+    # Test 7: Verify Secrets restored
+    echo -n "Test 7: Secrets exist... "
+    TOTAL_SECRETS=$(kubectl get secrets -n $NAMESPACE --no-headers | grep -v "service-account-token" | wc -l)
+    
+    if [ "$TOTAL_SECRETS" -gt 0 ]; then
+        echo -e "${GREEN}PASS${NC} ($TOTAL_SECRETS secrets)"
+    else
+        echo -e "${YELLOW}WARN${NC} (no secrets found)"
+    fi
+    
+    # Test 8: Verify RBAC restored
+    echo -n "Test 8: RBAC roles exist... "
+    TOTAL_ROLES=$(kubectl get roles -n $NAMESPACE --no-headers | wc -l)
+    TOTAL_ROLEBINDINGS=$(kubectl get rolebindings -n $NAMESPACE --no-headers | wc -l)
+    
+    if [ "$TOTAL_ROLES" -gt 0 ] && [ "$TOTAL_ROLEBINDINGS" -gt 0 ]; then
+        echo -e "${GREEN}PASS${NC} (roles: $TOTAL_ROLES, bindings: $TOTAL_ROLEBINDINGS)"
+    else
+        echo -e "${YELLOW}WARN${NC} (roles: $TOTAL_ROLES, bindings: $TOTAL_ROLEBINDINGS)"
+    fi
+    
+    # Test 9: Verify NetworkPolicies restored
+    echo -n "Test 9: NetworkPolicies exist... "
+    TOTAL_NETPOL=$(kubectl get networkpolicies -n $NAMESPACE --no-headers | wc -l)
+    
+    if [ "$TOTAL_NETPOL" -gt 0 ]; then
+        echo -e "${GREEN}PASS${NC} ($TOTAL_NETPOL policies)"
+    else
+        echo -e "${YELLOW}WARN${NC} (no network policies)"
+    fi
+    
+    # Test 10: Application health check (model serving example)
+    echo -n "Test 10: Application health... "
+    if kubectl get deployment fraud-detection-serving -n $NAMESPACE > /dev/null 2>&1; then
+        HEALTH_CHECK=$(kubectl exec -n $NAMESPACE \
+            deployment/fraud-detection-serving -- \
+            curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/health || echo "000")
+        
+        if [ "$HEALTH_CHECK" = "200" ]; then
+            echo -e "${GREEN}PASS${NC} (HTTP 200)"
+        else
+            echo -e "${RED}FAIL${NC} (HTTP $HEALTH_CHECK)"
+            exit 1
+        fi
+    else
+        echo -e "${YELLOW}SKIP${NC} (deployment not found)"
+    fi
+    
+    echo ""
+    echo "=========================================="
+    echo -e "${GREEN}All validation tests passed!${NC}"
+    echo "=========================================="
+---
+# Job to run validation tests
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore-validation
+  namespace: velero
+  labels:
+    component: validation
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      serviceAccountName: velero
+      restartPolicy: Never
+      
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      
+      containers:
+      - name: validator
+        image: bitnami/kubectl:latest
+        
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        
+        command:
+        - /bin/bash
+        - /scripts/validate-restore.sh
+        - mlops-prod
+        
+        volumeMounts:
+        - name: scripts
+          mountPath: /scripts
+        
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      
+      volumes:
+      - name: scripts
+        configMap:
+          name: backup-validation-tests
+          defaultMode: 0755
