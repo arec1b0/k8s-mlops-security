@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mlops-staging
+  labels:
+    name: mlops-staging
+    environment: staging
+    team: mlops
+    istio-injection: enabled
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    description: "Staging environment for ML model validation and integration testing"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: mlops-staging-quota
+  namespace: mlops-staging
+spec:
+  hard:
+    requests.cpu: "40"
+    requests.memory: 128Gi
+    requests.storage: 1Ti
+    requests.nvidia.com/gpu: "4"
+    limits.cpu: "80"
+    limits.memory: 256Gi
+    persistentvolumeclaims: "20"
+    pods: "100"
+    services: "30"
+    configmaps: "100"
+    secrets: "100"
+    services.loadbalancers: "2"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: mlops-staging-limits
+  namespace: mlops-staging
+spec:
+  limits:
+  - max:
+      cpu: "16"
+      memory: 64Gi
+      nvidia.com/gpu: "2"
+    min:
+      cpu: 100m
+      memory: 128Mi
+    default:
+      cpu: "4"
+      memory: 8Gi
+    defaultRequest:
+      cpu: "1"
+      memory: 2Gi
+    type: Container
+  - max:
+      cpu: "32"
+      memory: 128Gi
+    min:
+      cpu: 100m
+      memory: 128Mi
+    type: Pod
