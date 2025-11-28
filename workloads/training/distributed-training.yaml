@@ -1,0 +1,151 @@
+---
+# Distributed PyTorch training with multiple GPUs
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: distributed-gpu-training
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    training-type: distributed
+    framework: pytorch
+    model: llm-finetuning
+    version: v2.0.0
+  annotations:
+    description: "Distributed GPU training with PyTorch DDP"
+spec:
+  parallelism: 4  # 4 worker pods
+  completions: 4
+  completionMode: Indexed
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 172800  # 48h
+  activeDeadlineSeconds: 86400     # 24h timeout
+  
+  template:
+    metadata:
+      labels:
+        app: ml-training
+        training-type: distributed
+        framework: pytorch
+    spec:
+      serviceAccountName: ml-training-sa
+      priorityClassName: gpu-training
+      restartPolicy: OnFailure
+      
+      # Security context
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 3000
+        fsGroup: 2000
+        supplementalGroups:
+        - 44  # video group for GPU access
+        seccompProfile:
+          type: RuntimeDefault
+      
+      containers:
+      - name: pytorch-trainer
+        image: pytorch-training-gpu:v2.0.0
+        
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+            add:
+            - NET_BIND_SERVICE
+          readOnlyRootFilesystem: false
+        
+        command:
+        - python
+        - -m
+        - torch.distributed.run
+        args:
+        - --nproc_per_node=2  # 2 GPUs per pod
+        - --nnodes=4          # 4 pods total
+        - --node_rank=$(JOB_COMPLETION_INDEX)
+        - --master_addr=distributed-training-0.distributed-training-svc
+        - --master_port=29500
+        - train_distributed.py
+        - --model=llama-7b
+        - --data-path=/data
+        - --output-path=/models
+        
+        env:
+        - name: JOB_COMPLETION_INDEX
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+        - name: NCCL_DEBUG
+          value: "INFO"
+        - name: CUDA_VISIBLE_DEVICES
+          value: "0,1"
+        - name: MLFLOW_TRACKING_URI
+          valueFrom:
+            configMapKeyRef:
+              name: mlops-config
+              key: mlflow.tracking.uri
+        
+        resources:
+          requests:
+            cpu: "8"
+            memory: 64Gi
+            nvidia.com/gpu: "2"
+          limits:
+            cpu: "16"
+            memory: 128Gi
+            nvidia.com/gpu: "2"
+        
+        volumeMounts:
+        - name: training-data
+          mountPath: /data
+          readOnly: true
+        - name: model-output
+          mountPath: /models
+        - name: shm
+          mountPath: /dev/shm
+        
+        ports:
+        - name: pytorch-ddp
+          containerPort: 29500
+        - name: metrics
+          containerPort: 9090
+      
+      volumes:
+      - name: training-data
+        persistentVolumeClaim:
+          claimName: distributed-data-pvc
+      - name: model-output
+        persistentVolumeClaim:
+          claimName: distributed-output-pvc
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 32Gi  # Shared memory for GPU communication
+      
+      # Node selector for GPU nodes
+      nodeSelector:
+        accelerator: nvidia-tesla-v100
+      
+      tolerations:
+      - key: "nvidia.com/gpu"
+        operator: "Exists"
+        effect: "NoSchedule"
+---
+# Headless service for distributed training coordination
+apiVersion: v1
+kind: Service
+metadata:
+  name: distributed-training-svc
+  namespace: mlops-prod
+spec:
+  clusterIP: None  # Headless service
+  selector:
+    app: ml-training
+    training-type: distributed
+  ports:
+  - name: pytorch-ddp
+    port: 29500
+    targetPort: 29500

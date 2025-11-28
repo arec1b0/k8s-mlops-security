@@ -1,0 +1,404 @@
+---
+# ClusterIP Service for internal model serving
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-detection-service
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+    version: v1.0.0
+    component: serving
+  annotations:
+    description: "Internal service for fraud detection model"
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: model-serving
+    model: fraud-detection
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: metrics
+    port: 9090
+    targetPort: 9090
+    protocol: TCP
+  - name: health
+    port: 8081
+    targetPort: 8081
+    protocol: TCP
+  sessionAffinity: None
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+---
+# Headless Service for StatefulSet coordination (if needed)
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-detection-headless
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+    service-type: headless
+spec:
+  type: ClusterIP
+  clusterIP: None  # Headless
+  selector:
+    app: model-serving
+    model: fraud-detection
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+    protocol: TCP
+  publishNotReadyAddresses: false
+---
+# Ingress for external access
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-detection-ingress
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+  annotations:
+    # Ingress controller annotations
+    kubernetes.io/ingress.class: "nginx"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    
+    # Security headers
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.2 TLSv1.3"
+    nginx.ingress.kubernetes.io/ssl-ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+    
+    # Rate limiting
+    nginx.ingress.kubernetes.io/limit-rps: "100"
+    nginx.ingress.kubernetes.io/limit-connections: "50"
+    
+    # Timeouts
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    
+    # Request size limits
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    
+    # CORS (if needed)
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "POST, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "https://app.example.com"
+    
+    # WAF / ModSecurity
+    nginx.ingress.kubernetes.io/enable-modsecurity: "true"
+    nginx.ingress.kubernetes.io/enable-owasp-core-rules: "true"
+spec:
+  tls:
+  - hosts:
+    - fraud-detection.example.com
+    secretName: fraud-detection-tls
+  rules:
+  - host: fraud-detection.example.com
+    http:
+      paths:
+      - path: /predict
+        pathType: Prefix
+        backend:
+          service:
+            name: fraud-detection-service
+            port:
+              number: 80
+      - path: /health
+        pathType: Exact
+        backend:
+          service:
+            name: fraud-detection-service
+            port:
+              number: 8081
+      - path: /metrics
+        pathType: Exact
+        backend:
+          service:
+            name: fraud-detection-service
+            port:
+              number: 9090
+---
+# ServiceMonitor for Prometheus Operator (optional)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: fraud-detection-metrics
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+    prometheus: kube-prometheus
+spec:
+  selector:
+    matchLabels:
+      app: model-serving
+      model: fraud-detection
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics
+    scheme: http
+    scrapeTimeout: 10s
+    relabelings:
+    - sourceLabels: [__meta_kubernetes_pod_name]
+      targetLabel: pod
+    - sourceLabels: [__meta_kubernetes_namespace]
+      targetLabel: namespace
+    - sourceLabels: [__meta_kubernetes_pod_label_model]
+      targetLabel: model
+    - sourceLabels: [__meta_kubernetes_pod_label_version]
+      targetLabel: version
+  namespaceSelector:
+    matchNames:
+    - mlops-prod
+---
+# PodDisruptionBudget for high availability
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-detection-pdb
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+  annotations:
+    description: "Ensure minimum availability during voluntary disruptions"
+spec:
+  minAvailable: 2  # At least 2 pods must be available
+  selector:
+    matchLabels:
+      app: model-serving
+      model: fraud-detection
+---
+# VirtualService for Istio (if using service mesh)
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: fraud-detection-vs
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+spec:
+  hosts:
+  - fraud-detection-service
+  - fraud-detection.mlops-prod.svc.cluster.local
+  http:
+  # Canary deployment - 95% to stable, 5% to canary
+  - match:
+    - headers:
+        x-canary:
+          exact: "true"
+    route:
+    - destination:
+        host: fraud-detection-service
+        subset: canary
+      weight: 100
+  - route:
+    - destination:
+        host: fraud-detection-service
+        subset: stable
+      weight: 95
+    - destination:
+        host: fraud-detection-service
+        subset: canary
+      weight: 5
+    timeout: 30s
+    retries:
+      attempts: 3
+      perTryTimeout: 10s
+      retryOn: 5xx,reset,connect-failure,refused-stream
+---
+# DestinationRule for Istio traffic management
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: fraud-detection-dr
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+spec:
+  host: fraud-detection-service
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 100
+      http:
+        http1MaxPendingRequests: 50
+        http2MaxRequests: 100
+        maxRequestsPerConnection: 2
+    loadBalancer:
+      simple: LEAST_REQUEST
+    outlierDetection:
+      consecutiveErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 50
+  subsets:
+  - name: stable
+    labels:
+      version: v1.0.0
+    trafficPolicy:
+      connectionPool:
+        tcp:
+          maxConnections: 100
+  - name: canary
+    labels:
+      version: v1.1.0
+    trafficPolicy:
+      connectionPool:
+        tcp:
+          maxConnections: 20
+---
+# AuthorizationPolicy for mTLS enforcement (Istio)
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: fraud-detection-authz
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+spec:
+  selector:
+    matchLabels:
+      app: model-serving
+      model: fraud-detection
+  action: ALLOW
+  rules:
+  # Allow from API gateway
+  - from:
+    - source:
+        principals:
+        - cluster.local/ns/mlops-prod/sa/api-gateway-sa
+    to:
+    - operation:
+        methods: ["POST"]
+        paths: ["/predict"]
+  # Allow health checks from anywhere
+  - to:
+    - operation:
+        methods: ["GET"]
+        paths: ["/health", "/ready", "/startup"]
+  # Allow metrics from Prometheus
+  - from:
+    - source:
+        principals:
+        - cluster.local/ns/mlops-prod/sa/monitoring-sa
+    to:
+    - operation:
+        methods: ["GET"]
+        paths: ["/metrics"]
+---
+# NetworkPolicy for service (duplicate of infrastructure policy)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fraud-detection-netpol
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+spec:
+  podSelector:
+    matchLabels:
+      app: model-serving
+      model: fraud-detection
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081
+  # Allow from API gateway
+  - from:
+    - podSelector:
+        matchLabels:
+          app: api-gateway
+    ports:
+    - protocol: TCP
+      port: 8080
+  # Allow metrics scraping
+  - from:
+    - podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - protocol: TCP
+      port: 9090
+  egress:
+  # Allow DNS
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+  # Allow to Redis
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - protocol: TCP
+      port: 6379
+  # Allow to PostgreSQL
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  # Allow to external storage (S3/GCS)
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 443
+---
+# Certificate for TLS
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: fraud-detection-tls
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    model: fraud-detection
+spec:
+  secretName: fraud-detection-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+  - fraud-detection.example.com
+  duration: 2160h  # 90 days
+  renewBefore: 720h  # 30 days before expiry

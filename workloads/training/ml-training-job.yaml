@@ -1,0 +1,317 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ml-training-job
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    training-type: standard
+    model: fraud-detection
+    version: v1.0.0
+  annotations:
+    description: "Standard ML training job with security best practices"
+    owner: "ml-engineering-team"
+spec:
+  # Job configuration
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400  # Clean up after 24h
+  activeDeadlineSeconds: 28800    # 8 hour timeout
+  
+  template:
+    metadata:
+      labels:
+        app: ml-training
+        training-type: standard
+        model: fraud-detection
+        version: v1.0.0
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Service Account with RBAC permissions
+      serviceAccountName: ml-training-sa
+      
+      # Priority for scheduling
+      priorityClassName: standard-training
+      
+      # Restart policy
+      restartPolicy: OnFailure
+      
+      # Security Context (Pod level)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 3000
+        fsGroup: 2000
+        fsGroupChangePolicy: "OnRootMismatch"
+        seccompProfile:
+          type: RuntimeDefault
+      
+      # Init container for data validation
+      initContainers:
+      - name: validate-data
+        image: python:3.11-slim
+        command:
+        - python
+        - -c
+        - |
+          import os
+          import sys
+          
+          # Validate data exists
+          data_path = "/data/training"
+          if not os.path.exists(data_path):
+              print(f"ERROR: Data path {data_path} does not exist")
+              sys.exit(1)
+          
+          # Check data size
+          total_size = sum(os.path.getsize(os.path.join(data_path, f)) 
+                          for f in os.listdir(data_path) if os.path.isfile(os.path.join(data_path, f)))
+          print(f"Total data size: {total_size / (1024**3):.2f} GB")
+          
+          if total_size < 1024:  # Less than 1KB
+              print("ERROR: Data size too small")
+              sys.exit(1)
+          
+          print("Data validation passed")
+        
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: false
+        
+        volumeMounts:
+        - name: training-data
+          mountPath: /data
+          readOnly: true
+        
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      
+      # Main training container
+      containers:
+      - name: trainer
+        image: ml-training:v1.0.0
+        
+        # Security Context (Container level)
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+            add:
+            - NET_BIND_SERVICE  # For distributed training
+          readOnlyRootFilesystem: false
+          seccompProfile:
+            type: RuntimeDefault
+        
+        # Command and args
+        command:
+        - python
+        - train.py
+        args:
+        - --data-path=/data/training
+        - --model-output=/models/output
+        - --config=/config/training-config.yaml
+        - --experiment-name=fraud-detection-v1
+        - --mlflow-tracking-uri=$(MLFLOW_TRACKING_URI)
+        
+        # Environment variables
+        env:
+        - name: MLFLOW_TRACKING_URI
+          valueFrom:
+            configMapKeyRef:
+              name: mlops-config
+              key: mlflow.tracking.uri
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: s3-credentials
+              key: access-key-id
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: s3-credentials
+              key: secret-access-key
+        - name: MODEL_NAME
+          value: "fraud-detection"
+        - name: MODEL_VERSION
+          value: "v1.0.0"
+        - name: TRAINING_BATCH_SIZE
+          value: "64"
+        - name: EPOCHS
+          value: "100"
+        - name: LEARNING_RATE
+          value: "0.001"
+        
+        # Volume mounts
+        volumeMounts:
+        - name: training-data
+          mountPath: /data
+          readOnly: true
+        - name: model-output
+          mountPath: /models
+        - name: training-config
+          mountPath: /config
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        - name: cache
+          mountPath: /.cache
+        
+        # Resource requests and limits
+        resources:
+          requests:
+            cpu: "4"
+            memory: 16Gi
+            ephemeral-storage: 10Gi
+          limits:
+            cpu: "8"
+            memory: 32Gi
+            ephemeral-storage: 20Gi
+        
+        # Liveness probe
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - "ps aux | grep -v grep | grep train.py || exit 1"
+          initialDelaySeconds: 300
+          periodSeconds: 60
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        # Metrics port
+        ports:
+        - name: metrics
+          containerPort: 9090
+          protocol: TCP
+      
+      # Volumes
+      volumes:
+      - name: training-data
+        persistentVolumeClaim:
+          claimName: training-data-pvc
+      - name: model-output
+        persistentVolumeClaim:
+          claimName: model-output-pvc
+      - name: training-config
+        configMap:
+          name: training-config
+      - name: tmp
+        emptyDir:
+          sizeLimit: 5Gi
+      - name: cache
+        emptyDir:
+          sizeLimit: 5Gi
+      
+      # Node affinity for cost optimization
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: workload-type
+                operator: In
+                values:
+                - training
+          - weight: 50
+            preference:
+              matchExpressions:
+              - key: instance-type
+                operator: In
+                values:
+                - cpu-optimized
+      
+      # Tolerations for dedicated training nodes
+      tolerations:
+      - key: "workload-type"
+        operator: "Equal"
+        value: "training"
+        effect: "NoSchedule"
+---
+# PersistentVolumeClaim for training data
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: training-data-pvc
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    data-type: training-input
+spec:
+  accessModes:
+  - ReadOnlyMany
+  storageClassName: fast-ssd
+  resources:
+    requests:
+      storage: 100Gi
+---
+# PersistentVolumeClaim for model output
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-output-pvc
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    data-type: model-output
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: fast-ssd
+  resources:
+    requests:
+      storage: 50Gi
+---
+# ConfigMap for training configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: training-config
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+data:
+  training-config.yaml: |
+    model:
+      type: xgboost
+      objective: binary:logistic
+      max_depth: 6
+      learning_rate: 0.001
+      n_estimators: 1000
+      
+    data:
+      features:
+        - transaction_amount
+        - merchant_id
+        - customer_id
+        - time_of_day
+        - day_of_week
+      target: is_fraud
+      
+    training:
+      batch_size: 64
+      epochs: 100
+      validation_split: 0.2
+      early_stopping_patience: 10
+      
+    mlflow:
+      experiment_name: fraud-detection
+      auto_log: true
+      log_models: true
