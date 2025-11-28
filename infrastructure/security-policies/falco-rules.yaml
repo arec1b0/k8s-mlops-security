@@ -1,0 +1,107 @@
+---
+# Falco rules for ML workload runtime security
+# These rules detect suspicious behavior in running containers
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: falco-rules-mlops
+  namespace: kube-system
+  labels:
+    component: security
+    tool: falco
+  annotations:
+    description: "Falco runtime security rules for MLOps workloads"
+data:
+  mlops_rules.yaml: |
+    # Detect unauthorized access to model artifacts
+    - rule: Unauthorized Model Access
+      desc: Detect access to model files by non-serving processes
+      condition: >
+        (open_read or open_write) and
+        container and
+        fd.name glob "/models/*" and
+        not proc.name in (python, python3, gunicorn, uvicorn, torchserve, tensorflow_model_server)
+      output: >
+        Unauthorized access to model artifacts
+        (user=%user.name process=%proc.name file=%fd.name container=%container.name)
+      priority: WARNING
+      tags: [mlops, model_security]
+    
+    # Detect cryptocurrency mining
+    - rule: Crypto Mining in ML Container
+      desc: Detect potential crypto mining in ML workloads
+      condition: >
+        spawned_process and
+        container and
+        (proc.name in (xmrig, minerd, cpuminer, ethminer) or
+         proc.cmdline contains "stratum+tcp")
+      output: >
+        Crypto mining detected in container
+        (user=%user.name process=%proc.name cmdline=%proc.cmdline container=%container.name)
+      priority: CRITICAL
+      tags: [mlops, cryptomining]
+    
+    # Detect data exfiltration attempts
+    - rule: Unusual Network Activity from Training Job
+      desc: Detect unexpected network connections from training pods
+      condition: >
+        (outbound or inbound) and
+        container and
+        k8s.pod.label.app = "ml-training" and
+        not (fd.rip in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16") or
+             fd.rip.name contains ".s3.amazonaws.com" or
+             fd.rip.name contains ".googleapis.com" or
+             fd.rip.name contains ".blob.core.windows.net")
+      output: >
+        Unusual network connection from training job
+        (user=%user.name dest=%fd.rip:%fd.rport container=%container.name)
+      priority: WARNING
+      tags: [mlops, data_exfiltration]
+    
+    # Detect privilege escalation attempts
+    - rule: Privilege Escalation in ML Pod
+      desc: Detect sudo or setuid usage in ML workloads
+      condition: >
+        spawned_process and
+        container and
+        k8s.ns.name in (mlops-prod, mlops-staging) and
+        (proc.name in (sudo, su) or
+         (proc.vpgid.name = systemd and
+          proc.is_container_healthcheck = false and
+          not proc.pname in (systemd, dbus-daemon)))
+      output: >
+        Privilege escalation attempt detected
+        (user=%user.name process=%proc.name parent=%proc.pname container=%container.name)
+      priority: CRITICAL
+      tags: [mlops, privilege_escalation]
+    
+    # Detect unauthorized secret access
+    - rule: Secret Access from Non-Serving Pod
+      desc: Detect access to Kubernetes secrets from unexpected pods
+      condition: >
+        open_read and
+        container and
+        fd.name glob "/var/run/secrets/kubernetes.io/*" and
+        k8s.pod.label.app != "model-serving" and
+        not proc.name in (curl, wget, python, python3)
+      output: >
+        Unexpected secret access
+        (user=%user.name process=%proc.name file=%fd.name container=%container.name)
+      priority: WARNING
+      tags: [mlops, secrets_access]
+    
+    # Detect container escape attempts
+    - rule: Container Escape Attempt
+      desc: Detect attempts to break out of container
+      condition: >
+        spawned_process and
+        container and
+        (proc.name in (docker, kubectl, crictl, runc) or
+         proc.cmdline contains "nsenter" or
+         proc.cmdline contains "mount")
+      output: >
+        Container escape attempt detected
+        (user=%user.name process=%proc.name cmdline=%proc.cmdline container=%container.name)
+      priority: CRITICAL
+      tags: [mlops, container_escape]

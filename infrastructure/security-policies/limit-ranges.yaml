@@ -1,0 +1,135 @@
+---
+# Extended limit ranges for training workloads
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: training-workload-limits
+  namespace: mlops-prod
+  labels:
+    component: resource-management
+    workload-type: training
+  annotations:
+    description: "Resource limits specific to training workloads"
+spec:
+  limits:
+  # Container limits for CPU training
+  - type: Container
+    max:
+      cpu: "32"
+      memory: 128Gi
+    min:
+      cpu: 100m
+      memory: 256Mi
+    default:
+      cpu: "4"
+      memory: 8Gi
+    defaultRequest:
+      cpu: "2"
+      memory: 4Gi
+    maxLimitRequestRatio:
+      cpu: 2
+      memory: 2
+  
+  # Container limits for GPU training
+  - type: Container
+    max:
+      nvidia.com/gpu: "4"
+    min:
+      nvidia.com/gpu: "0"
+  
+  # Pod limits for distributed training
+  - type: Pod
+    max:
+      cpu: "64"
+      memory: 256Gi
+      nvidia.com/gpu: "8"
+    min:
+      cpu: 200m
+      memory: 512Mi
+---
+# Strict limits for serving workloads
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: serving-workload-limits
+  namespace: mlops-prod
+  labels:
+    component: resource-management
+    workload-type: serving
+  annotations:
+    description: "Tight resource limits for predictable serving performance"
+spec:
+  limits:
+  # Container limits - smaller ranges for predictability
+  - type: Container
+    max:
+      cpu: "8"
+      memory: 32Gi
+      nvidia.com/gpu: "2"
+    min:
+      cpu: 100m
+      memory: 128Mi
+    default:
+      cpu: "2"
+      memory: 4Gi
+    defaultRequest:
+      cpu: "1"
+      memory: 2Gi
+    maxLimitRequestRatio:
+      cpu: 1.5  # Tighter ratio for QoS
+      memory: 1.5
+  
+  # Pod limits
+  - type: Pod
+    max:
+      cpu: "16"
+      memory: 64Gi
+    min:
+      cpu: 100m
+      memory: 128Mi
+  
+  # PVC limits
+  - type: PersistentVolumeClaim
+    max:
+      storage: 100Gi
+    min:
+      storage: 1Gi
+---
+# Development environment - more permissive
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: dev-workload-limits
+  namespace: mlops-dev
+  labels:
+    component: resource-management
+    environment: development
+  annotations:
+    description: "Permissive limits for development experimentation"
+spec:
+  limits:
+  - type: Container
+    max:
+      cpu: "16"
+      memory: 64Gi
+      nvidia.com/gpu: "2"
+    min:
+      cpu: 50m
+      memory: 64Mi
+    default:
+      cpu: "2"
+      memory: 4Gi
+    defaultRequest:
+      cpu: 500m
+      memory: 1Gi
+    maxLimitRequestRatio:
+      cpu: 4  # More flexible for dev
+      memory: 4
+  
+  - type: Pod
+    max:
+      cpu: "32"
+      memory: 128Gi
+    min:
+      cpu: 50m
+      memory: 64Mi

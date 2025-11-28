@@ -1,0 +1,99 @@
+---
+# Additional quota for GPU training workloads
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu-training-quota
+  namespace: mlops-prod
+  labels:
+    component: resource-management
+    workload-type: training
+  annotations:
+    description: "Separate quota for GPU training jobs to prevent starvation"
+spec:
+  hard:
+    requests.nvidia.com/gpu: "8"
+    limits.nvidia.com/gpu: "8"
+  scopeSelector:
+    matchExpressions:
+    - operator: In
+      scopeName: PriorityClass
+      values:
+      - high-priority-training
+      - gpu-training
+---
+# Quota for spot instances (preemptible workloads)
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: spot-instance-quota
+  namespace: mlops-prod
+  labels:
+    component: resource-management
+    workload-type: training
+  annotations:
+    description: "Quota for cost-effective spot instance training"
+spec:
+  hard:
+    requests.cpu: "50"
+    requests.memory: 200Gi
+    persistentvolumeclaims: "10"
+  scopeSelector:
+    matchExpressions:
+    - operator: In
+      scopeName: PriorityClass
+      values:
+      - spot-training
+      - low-priority
+---
+# Quota for production serving workloads
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: serving-quota
+  namespace: mlops-prod
+  labels:
+    component: resource-management
+    workload-type: serving
+  annotations:
+    description: "Reserved quota for production model serving"
+spec:
+  hard:
+    requests.cpu: "30"
+    requests.memory: 128Gi
+    limits.cpu: "60"
+    limits.memory: 256Gi
+    pods: "50"
+    services.loadbalancers: "3"
+  scopeSelector:
+    matchExpressions:
+    - operator: In
+      scopeName: PriorityClass
+      values:
+      - production-serving
+      - critical
+---
+# Object count quotas for security
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: object-count-quota
+  namespace: mlops-prod
+  labels:
+    component: security
+  annotations:
+    description: "Limit number of objects to prevent resource exhaustion attacks"
+spec:
+  hard:
+    persistentvolumeclaims: "50"
+    services: "50"
+    services.nodeports: "5"
+    services.loadbalancers: "5"
+    configmaps: "200"
+    secrets: "200"
+    replicationcontrollers: "20"
+    count/deployments.apps: "50"
+    count/replicasets.apps: "100"
+    count/statefulsets.apps: "20"
+    count/jobs.batch: "500"
+    count/cronjobs.batch: "50"

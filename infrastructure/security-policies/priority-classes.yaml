@@ -1,0 +1,106 @@
+---
+# Critical production serving
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: production-serving
+  labels:
+    component: scheduling
+    criticality: critical
+  annotations:
+    description: "Highest priority for production model serving"
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Production model serving endpoints - critical for business"
+---
+# High priority training (business-critical models)
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority-training
+  labels:
+    component: scheduling
+    criticality: high
+  annotations:
+    description: "High priority for critical model training"
+value: 900000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Business-critical model training jobs"
+---
+# GPU training workloads
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: gpu-training
+  labels:
+    component: scheduling
+    resource-type: gpu
+  annotations:
+    description: "GPU training jobs with medium priority"
+value: 800000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "GPU-accelerated training workloads"
+---
+# Standard training workloads
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: standard-training
+  labels:
+    component: scheduling
+    criticality: normal
+  annotations:
+    description: "Standard priority for regular training"
+value: 500000
+globalDefault: true  # Default for training namespace
+preemptionPolicy: PreemptLowerPriority
+description: "Standard ML training jobs"
+---
+# Spot instance / preemptible training
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: spot-training
+  labels:
+    component: scheduling
+    criticality: low
+    cost-optimization: "true"
+  annotations:
+    description: "Low priority for cost-effective spot training"
+value: 100000
+globalDefault: false
+preemptionPolicy: Never  # Don't preempt other workloads
+description: "Low-priority training on spot instances"
+---
+# Development and experimentation
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: development
+  labels:
+    component: scheduling
+    environment: dev
+  annotations:
+    description: "Development workloads"
+value: 50000
+globalDefault: false
+preemptionPolicy: Never
+description: "Development and experimental workloads"
+---
+# Monitoring and infrastructure
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: infrastructure-critical
+  labels:
+    component: scheduling
+    criticality: system
+  annotations:
+    description: "Critical infrastructure components"
+value: 2000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Monitoring, logging, and core infrastructure"

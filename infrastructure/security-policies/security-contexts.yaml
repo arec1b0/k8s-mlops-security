@@ -1,0 +1,110 @@
+---
+# Security Context for ML Training Jobs (Baseline)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: training-security-context
+  namespace: mlops-prod
+  labels:
+    component: security
+    workload-type: training
+  annotations:
+    description: "Security context template for ML training pods"
+data:
+  pod-security-context.yaml: |
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 3000
+      fsGroup: 2000
+      fsGroupChangePolicy: "OnRootMismatch"
+      seccompProfile:
+        type: RuntimeDefault
+      supplementalGroups:
+      - 4000  # Docker group for GPU access
+      
+  container-security-context.yaml: |
+    securityContext:
+      allowPrivilegeEscalation: false
+      runAsNonRoot: true
+      runAsUser: 1000
+      capabilities:
+        drop:
+        - ALL
+        add:
+        - NET_BIND_SERVICE  # For distributed training
+      readOnlyRootFilesystem: false  # Training needs writable /tmp
+      seccompProfile:
+        type: RuntimeDefault
+---
+# Security Context for Model Serving (Restricted)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serving-security-context
+  namespace: mlops-prod
+  labels:
+    component: security
+    workload-type: serving
+  annotations:
+    description: "Security context template for model serving pods"
+data:
+  pod-security-context.yaml: |
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534  # nobody user
+      runAsGroup: 65534
+      fsGroup: 65534
+      fsGroupChangePolicy: "OnRootMismatch"
+      seccompProfile:
+        type: RuntimeDefault
+      
+  container-security-context.yaml: |
+    securityContext:
+      allowPrivilegeEscalation: false
+      runAsNonRoot: true
+      runAsUser: 65534
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+      seccompProfile:
+        type: RuntimeDefault
+---
+# Security Context for Monitoring (Privileged for node access)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-security-context
+  namespace: mlops-prod
+  labels:
+    component: security
+    workload-type: monitoring
+  annotations:
+    description: "Security context template for monitoring pods"
+data:
+  prometheus-security-context.yaml: |
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      fsGroup: 65534
+      seccompProfile:
+        type: RuntimeDefault
+      
+  node-exporter-security-context.yaml: |
+    # node-exporter needs host access for metrics
+    securityContext:
+      runAsNonRoot: false  # Needs root for /proc access
+      runAsUser: 0
+      privileged: false
+      capabilities:
+        drop:
+        - ALL
+        add:
+        - SYS_TIME  # For time metrics
+      readOnlyRootFilesystem: true
+      seccompProfile:
+        type: RuntimeDefault
+    hostNetwork: true
+    hostPID: true
