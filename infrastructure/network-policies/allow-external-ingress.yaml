@@ -1,0 +1,106 @@
+---
+# Allow ingress controller to route traffic
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+  namespace: ingress-nginx
+  labels:
+    policy-type: infrastructure
+    component: ingress
+  annotations:
+    description: "Allow ingress controller to receive external traffic"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ingress-nginx
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow all external traffic
+  - {}
+  egress:
+  # Allow to all namespaces for routing
+  - to:
+    - namespaceSelector: {}
+---
+# Allow API Gateway to receive traffic from ingress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-gateway-ingress
+  namespace: mlops-prod
+  labels:
+    policy-type: infrastructure
+    component: api-gateway
+  annotations:
+    description: "Allow API gateway to receive traffic from ingress"
+spec:
+  podSelector:
+    matchLabels:
+      app: api-gateway
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8080
+  # Allow from load balancer health checks
+  - from:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 8081  # Health endpoint
+  egress:
+  # Allow to model serving
+  - to:
+    - podSelector:
+        matchLabels:
+          app: model-serving
+    ports:
+    - protocol: TCP
+      port: 8080
+  # Allow to authentication service
+  - to:
+    - podSelector:
+        matchLabels:
+          app: auth-service
+    ports:
+    - protocol: TCP
+      port: 8080
+---
+# Allow webhook receivers (GitHub, GitLab CI/CD)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-webhook-receiver
+  namespace: mlops-prod
+  labels:
+    policy-type: infrastructure
+    component: ci-cd
+  annotations:
+    description: "Allow webhook receiver for CI/CD triggers"
+spec:
+  podSelector:
+    matchLabels:
+      app: webhook-receiver
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow from ingress controller (webhooks from GitHub/GitLab)
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8080

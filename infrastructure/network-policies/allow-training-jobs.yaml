@@ -1,0 +1,186 @@
+---
+# Allow DNS resolution for all pods
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-access
+  namespace: mlops-prod
+  labels:
+    policy-type: infrastructure
+    component: dns
+  annotations:
+    description: "Allow DNS queries to kube-dns/CoreDNS"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS queries to kube-dns
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+---
+# Allow training jobs to access S3/GCS/Azure Blob for datasets
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-training-external-storage
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: training
+  annotations:
+    description: "Allow training jobs to access external object storage"
+spec:
+  podSelector:
+    matchLabels:
+      app: ml-training
+  policyTypes:
+  - Egress
+  egress:
+  # Allow HTTPS to external storage (S3, GCS, Azure)
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 80
+  # Allow access to model registry
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 5000  # MLflow registry
+    - protocol: TCP
+      port: 8080  # Custom registry
+---
+# Allow distributed training inter-pod communication
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-distributed-training
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: training
+  annotations:
+    description: "Allow communication between distributed training pods"
+spec:
+  podSelector:
+    matchLabels:
+      app: ml-training
+      training-type: distributed
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow from other training pods in same job
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ml-training
+          training-type: distributed
+    ports:
+    - protocol: TCP
+      port: 29500  # PyTorch distributed (default)
+    - protocol: TCP
+      port: 2222   # TensorFlow distributed
+    - protocol: TCP
+      port: 6006   # TensorBoard
+  egress:
+  # Allow to other training pods in same job
+  - to:
+    - podSelector:
+        matchLabels:
+          app: ml-training
+          training-type: distributed
+    ports:
+    - protocol: TCP
+      port: 29500
+    - protocol: TCP
+      port: 2222
+    - protocol: TCP
+      port: 6006
+---
+# Allow training jobs to push metrics to Prometheus
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-training-metrics
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: training
+  annotations:
+    description: "Allow training jobs to expose metrics for Prometheus"
+spec:
+  podSelector:
+    matchLabels:
+      app: ml-training
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow Prometheus scraping from monitoring namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: mlops-prod
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - protocol: TCP
+      port: 9090  # Metrics endpoint
+    - protocol: TCP
+      port: 8000  # Custom metrics
+---
+# Allow training jobs access to internal services (e.g., feature store)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-training-internal-services
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: training
+  annotations:
+    description: "Allow training to access feature store and data services"
+spec:
+  podSelector:
+    matchLabels:
+      app: ml-training
+  policyTypes:
+  - Egress
+  egress:
+  # Allow to feature store
+  - to:
+    - podSelector:
+        matchLabels:
+          app: feature-store
+    ports:
+    - protocol: TCP
+      port: 6565  # Feast online serving
+    - protocol: TCP
+      port: 6566  # Feast offline serving
+  # Allow to PostgreSQL/MySQL
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app: mysql
+    ports:
+    - protocol: TCP
+      port: 3306

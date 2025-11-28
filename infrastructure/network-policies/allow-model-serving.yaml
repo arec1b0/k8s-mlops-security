@@ -1,0 +1,157 @@
+---
+# Allow model serving pods to receive external traffic
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-model-serving-ingress
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: serving
+  annotations:
+    description: "Allow ingress traffic to model serving endpoints"
+spec:
+  podSelector:
+    matchLabels:
+      app: model-serving
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8080  # Model serving port
+    - protocol: TCP
+      port: 8081  # Health check port
+  # Allow from API gateway
+  - from:
+    - podSelector:
+        matchLabels:
+          app: api-gateway
+    ports:
+    - protocol: TCP
+      port: 8080
+  # Allow from same namespace (service mesh sidecar)
+  - from:
+    - podSelector:
+        matchLabels:
+          app: model-serving
+    ports:
+    - protocol: TCP
+      port: 8080
+    - protocol: TCP
+      port: 15000  # Envoy admin
+    - protocol: TCP
+      port: 15001  # Envoy outbound
+---
+# Allow model serving to access model registry and storage
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-model-serving-egress
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: serving
+  annotations:
+    description: "Allow model serving to fetch models from registry/storage"
+spec:
+  podSelector:
+    matchLabels:
+      app: model-serving
+  policyTypes:
+  - Egress
+  egress:
+  # Allow to external model storage (S3/GCS/Azure)
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 80
+  # Allow to MLflow model registry
+  - to:
+    - podSelector:
+        matchLabels:
+          app: mlflow
+    ports:
+    - protocol: TCP
+      port: 5000
+  # Allow to Redis cache
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - protocol: TCP
+      port: 6379
+  # Allow to PostgreSQL for predictions logging
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+---
+# Allow model serving health checks
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-model-serving-health-checks
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: serving
+  annotations:
+    description: "Allow health check probes from kubelet"
+spec:
+  podSelector:
+    matchLabels:
+      app: model-serving
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow kubelet health checks (no source restriction needed)
+  - ports:
+    - protocol: TCP
+      port: 8081  # Health/readiness endpoint
+---
+# Allow model serving metrics scraping
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-model-serving-metrics
+  namespace: mlops-prod
+  labels:
+    policy-type: workload
+    component: serving
+  annotations:
+    description: "Allow Prometheus to scrape model serving metrics"
+spec:
+  podSelector:
+    matchLabels:
+      app: model-serving
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: mlops-prod
+      podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - protocol: TCP
+      port: 9090  # Prometheus metrics
+    - protocol: TCP
+      port: 8000  # Custom metrics

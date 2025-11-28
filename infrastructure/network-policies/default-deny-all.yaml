@@ -1,0 +1,96 @@
+---
+# Default deny all ingress traffic in mlops-prod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-ingress
+  namespace: mlops-prod
+  labels:
+    policy-type: security-baseline
+    environment: production
+  annotations:
+    description: "Default deny all ingress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+# Default deny all egress traffic in mlops-prod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-egress
+  namespace: mlops-prod
+  labels:
+    policy-type: security-baseline
+    environment: production
+  annotations:
+    description: "Default deny all egress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Egress
+---
+# Default deny all ingress traffic in mlops-staging
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-ingress
+  namespace: mlops-staging
+  labels:
+    policy-type: security-baseline
+    environment: staging
+  annotations:
+    description: "Default deny all ingress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+# Default deny all egress traffic in mlops-staging
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-egress
+  namespace: mlops-staging
+  labels:
+    policy-type: security-baseline
+    environment: staging
+  annotations:
+    description: "Default deny all egress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Egress
+---
+# Default deny all ingress traffic in mlops-dev
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-ingress
+  namespace: mlops-dev
+  labels:
+    policy-type: security-baseline
+    environment: development
+  annotations:
+    description: "Default deny all ingress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+# Default deny all egress traffic in mlops-dev (less restrictive)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all-egress
+  namespace: mlops-dev
+  labels:
+    policy-type: security-baseline
+    environment: development
+  annotations:
+    description: "Default deny all egress traffic - explicit allow required"
+spec:
+  podSelector: {}
+  policyTypes:
+  - Egress

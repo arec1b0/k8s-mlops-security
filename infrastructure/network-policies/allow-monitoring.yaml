@@ -1,0 +1,151 @@
+---
+# Allow Prometheus to scrape all metrics
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scraping
+  namespace: mlops-prod
+  labels:
+    policy-type: monitoring
+    component: prometheus
+  annotations:
+    description: "Allow Prometheus to scrape metrics from all pods"
+spec:
+  podSelector:
+    matchLabels:
+      app: prometheus
+  policyTypes:
+  - Egress
+  egress:
+  # Allow to all pods in namespace for scraping
+  - to:
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 9090
+    - protocol: TCP
+      port: 8000
+    - protocol: TCP
+      port: 6006  # TensorBoard metrics
+  # Allow to kube-apiserver for service discovery
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+    ports:
+    - protocol: TCP
+      port: 443
+  # Allow to nodes for node_exporter
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 9100  # node_exporter
+---
+# Allow Grafana to query Prometheus
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-prometheus-query
+  namespace: mlops-prod
+  labels:
+    policy-type: monitoring
+    component: grafana
+  annotations:
+    description: "Allow Grafana to query Prometheus"
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  policyTypes:
+  - Egress
+  egress:
+  # Allow to Prometheus
+  - to:
+    - podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - protocol: TCP
+      port: 9090
+  # Allow to Loki for logs
+  - to:
+    - podSelector:
+        matchLabels:
+          app: loki
+    ports:
+    - protocol: TCP
+      port: 3100
+---
+# Allow access to Grafana UI
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-ingress
+  namespace: mlops-prod
+  labels:
+    policy-type: monitoring
+    component: grafana
+  annotations:
+    description: "Allow access to Grafana web UI"
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 3000
+  # Allow from same namespace (for testing)
+  - from:
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 3000
+---
+# Allow AlertManager communication
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alertmanager
+  namespace: mlops-prod
+  labels:
+    policy-type: monitoring
+    component: alertmanager
+  annotations:
+    description: "Allow Prometheus to send alerts to AlertManager"
+spec:
+  podSelector:
+    matchLabels:
+      app: alertmanager
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Receive alerts from Prometheus
+  - from:
+    - podSelector:
+        matchLabels:
+          app: prometheus
+    ports:
+    - protocol: TCP
+      port: 9093
+  egress:
+  # Send notifications (Slack, PagerDuty, email)
+  - to:
+    - namespaceSelector: {}
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 587  # SMTP
