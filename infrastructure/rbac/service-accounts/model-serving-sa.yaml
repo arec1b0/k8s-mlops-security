@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-serving-sa
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    team: mlops
+    component: serving
+  annotations:
+    description: "Service account for model serving deployments"
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-serving-sa
+  namespace: mlops-staging
+  labels:
+    app: model-serving
+    team: mlops
+    component: serving
+  annotations:
+    description: "Service account for model serving deployments"
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-serving-sa
+  namespace: mlops-dev
+  labels:
+    app: model-serving
+    team: mlops
+    component: serving
+  annotations:
+    description: "Service account for model serving deployments"
+automountServiceAccountToken: true

@@ -1,0 +1,154 @@
+---
+# Bind ml-training-sa to ml-engineer-role in production
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-training-sa-binding
+  namespace: mlops-prod
+  labels:
+    app: ml-training
+    environment: production
+subjects:
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-prod
+roleRef:
+  kind: Role
+  name: ml-engineer-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind ml-training-sa to ml-engineer-role in staging
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-training-sa-binding
+  namespace: mlops-staging
+  labels:
+    app: ml-training
+    environment: staging
+subjects:
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-staging
+roleRef:
+  kind: Role
+  name: ml-engineer-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind ml-training-sa to ml-engineer-role in dev
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-training-sa-binding
+  namespace: mlops-dev
+  labels:
+    app: ml-training
+    environment: development
+subjects:
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-dev
+roleRef:
+  kind: Role
+  name: ml-engineer-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind model-serving-sa to model-service-role in production
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-serving-sa-binding
+  namespace: mlops-prod
+  labels:
+    app: model-serving
+    environment: production
+subjects:
+- kind: ServiceAccount
+  name: model-serving-sa
+  namespace: mlops-prod
+roleRef:
+  kind: Role
+  name: model-service-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind model-serving-sa to model-service-role in staging
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-serving-sa-binding
+  namespace: mlops-staging
+  labels:
+    app: model-serving
+    environment: staging
+subjects:
+- kind: ServiceAccount
+  name: model-serving-sa
+  namespace: mlops-staging
+roleRef:
+  kind: Role
+  name: model-service-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind model-serving-sa to model-service-role in dev
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-serving-sa-binding
+  namespace: mlops-dev
+  labels:
+    app: model-serving
+    environment: development
+subjects:
+- kind: ServiceAccount
+  name: model-serving-sa
+  namespace: mlops-dev
+roleRef:
+  kind: Role
+  name: model-service-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# Example: Bind a user group to ml-engineer-role in production
+# Uncomment and modify for your organization's identity provider
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: RoleBinding
+# metadata:
+#   name: ml-engineers-group-binding
+#   namespace: mlops-prod
+# subjects:
+# - kind: Group
+#   name: ml-engineers@company.com
+#   apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: Role
+#   name: ml-engineer-role
+#   apiGroup: rbac.authorization.k8s.io
+---
+# Example: Bind a user group to data-scientist-role in production
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: RoleBinding
+# metadata:
+#   name: data-scientists-group-binding
+#   namespace: mlops-prod
+# subjects:
+# - kind: Group
+#   name: data-scientists@company.com
+#   apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: Role
+#   name: data-scientist-role
+#   apiGroup: rbac.authorization.k8s.io
+---
+# Example: Bind MLOps admins to admin role
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: RoleBinding
+# metadata:
+#   name: mlops-admins-group-binding
+#   namespace: mlops-prod
+# subjects:
+# - kind: Group
+#   name: mlops-admins@company.com
+#   apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: Role
+#   name: mlops-admin-role
+#   apiGroup: rbac.authorization.k8s.io

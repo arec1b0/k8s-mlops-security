@@ -1,0 +1,95 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-service-role
+  namespace: mlops-prod
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-model-service: "true"
+  annotations:
+    description: "Service account role for model serving with minimal permissions"
+rules:
+# Read own pod information
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+  # Note: In production, further restrict with resourceNames if possible
+
+# Read ConfigMaps for model configuration
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+
+# Read Secrets for credentials (e.g., model registry access)
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list"]
+
+# Read Services for service discovery
+- apiGroups: [""]
+  resources: ["services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+
+# Read PVCs for model artifacts
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-service-role
+  namespace: mlops-staging
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-model-service: "true"
+  annotations:
+    description: "Service account role for model serving in staging"
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list"]
+
+- apiGroups: [""]
+  resources: ["services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-service-role
+  namespace: mlops-dev
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-model-service: "true"
+  annotations:
+    description: "Service account role for model serving in dev"
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list"]
+
+- apiGroups: [""]
+  resources: ["services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list"]

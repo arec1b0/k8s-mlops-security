@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mlops-dev
+  labels:
+    name: mlops-dev
+    environment: development
+    team: mlops
+    istio-injection: disabled
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    description: "Development environment for ML experiments and testing"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: mlops-dev-quota
+  namespace: mlops-dev
+spec:
+  hard:
+    requests.cpu: "20"
+    requests.memory: 64Gi
+    requests.storage: 500Gi
+    requests.nvidia.com/gpu: "2"
+    limits.cpu: "40"
+    limits.memory: 128Gi
+    persistentvolumeclaims: "10"
+    pods: "50"
+    services: "20"
+    configmaps: "50"
+    secrets: "50"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: mlops-dev-limits
+  namespace: mlops-dev
+spec:
+  limits:
+  - max:
+      cpu: "8"
+      memory: 32Gi
+      nvidia.com/gpu: "1"
+    min:
+      cpu: 100m
+      memory: 128Mi
+    default:
+      cpu: "2"
+      memory: 4Gi
+    defaultRequest:
+      cpu: 500m
+      memory: 1Gi
+    type: Container
+  - max:
+      cpu: "16"
+      memory: 64Gi
+    min:
+      cpu: 100m
+      memory: 128Mi
+    type: Pod

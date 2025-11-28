@@ -1,0 +1,94 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mlops-admin-role
+  namespace: mlops-prod
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-mlops-admin: "true"
+  annotations:
+    description: "MLOps Admin role with full namespace administration capabilities"
+rules:
+# Full control over all workloads
+- apiGroups: ["", "apps", "batch", "extensions"]
+  resources: ["*"]
+  verbs: ["*"]
+
+# Full control over networking
+- apiGroups: ["networking.k8s.io"]
+  resources: ["*"]
+  verbs: ["*"]
+
+# Full control over autoscaling
+- apiGroups: ["autoscaling"]
+  resources: ["*"]
+  verbs: ["*"]
+
+# Full control over RBAC within namespace
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings"]
+  verbs: ["*"]
+
+# Full control over policy
+- apiGroups: ["policy"]
+  resources: ["*"]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mlops-admin-role
+  namespace: mlops-staging
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-mlops-admin: "true"
+  annotations:
+    description: "MLOps Admin role for staging environment"
+rules:
+- apiGroups: ["", "apps", "batch", "extensions"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["networking.k8s.io"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["autoscaling"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings"]
+  verbs: ["*"]
+
+- apiGroups: ["policy"]
+  resources: ["*"]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mlops-admin-role
+  namespace: mlops-dev
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-mlops-admin: "true"
+  annotations:
+    description: "MLOps Admin role for development environment"
+rules:
+- apiGroups: ["", "apps", "batch", "extensions"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["networking.k8s.io"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["autoscaling"]
+  resources: ["*"]
+  verbs: ["*"]
+
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings"]
+  verbs: ["*"]
+
+- apiGroups: ["policy"]
+  resources: ["*"]
+  verbs: ["*"]

@@ -1,0 +1,84 @@
+---
+# Bind Prometheus service account to monitoring ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-monitoring-clusterrolebinding
+  labels:
+    app: prometheus
+    component: monitoring
+subjects:
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-prod
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-staging
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-dev
+roleRef:
+  kind: ClusterRole
+  name: prometheus-monitoring-clusterrole
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind Grafana service account to viewer ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: grafana-viewer-clusterrolebinding
+  labels:
+    app: grafana
+    component: monitoring
+subjects:
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-prod
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-staging
+- kind: ServiceAccount
+  name: monitoring-sa
+  namespace: mlops-dev
+roleRef:
+  kind: ClusterRole
+  name: grafana-viewer-clusterrole
+  apiGroup: rbac.authorization.k8s.io
+---
+# Bind training service accounts to distributed training ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ml-training-job-clusterrolebinding
+  labels:
+    app: ml-training
+    component: training
+subjects:
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-prod
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-staging
+- kind: ServiceAccount
+  name: ml-training-sa
+  namespace: mlops-dev
+roleRef:
+  kind: ClusterRole
+  name: ml-training-job-clusterrole
+  apiGroup: rbac.authorization.k8s.io
+---
+# Example: Grant cluster-wide read access to security team
+# Uncomment and modify for your organization
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: security-team-readonly-binding
+# subjects:
+# - kind: Group
+#   name: security-team@company.com
+#   apiGroup: rbac.authorization.k8s.io
+# roleRef:
+#   kind: ClusterRole
+#   name: view
+#   apiGroup: rbac.authorization.k8s.io

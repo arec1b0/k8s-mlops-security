@@ -1,0 +1,91 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-monitoring-clusterrole
+  labels:
+    app: prometheus
+    component: monitoring
+  annotations:
+    description: "ClusterRole for Prometheus to scrape metrics across all namespaces"
+rules:
+# Read nodes and their metrics
+- apiGroups: [""]
+  resources: ["nodes", "nodes/metrics", "nodes/stats", "nodes/proxy"]
+  verbs: ["get", "list", "watch"]
+
+# Read services and endpoints for service discovery
+- apiGroups: [""]
+  resources: ["services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+
+# Read pods for metric scraping
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+
+# Read namespaces
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "watch"]
+
+# Read configmaps (for Prometheus configuration)
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get"]
+
+# Read ingresses for monitoring
+- apiGroups: ["networking.k8s.io", "extensions"]
+  resources: ["ingresses"]
+  verbs: ["get", "list", "watch"]
+
+# Access to metrics API
+- nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: grafana-viewer-clusterrole
+  labels:
+    app: grafana
+    component: monitoring
+  annotations:
+    description: "ClusterRole for Grafana to query Kubernetes resources"
+rules:
+# Read-only access to common resources for dashboard queries
+- apiGroups: [""]
+  resources: ["namespaces", "pods", "services", "nodes", "persistentvolumes", "persistentvolumeclaims"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: ["apps"]
+  resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+  verbs: ["get", "list", "watch"]
+
+- apiGroups: ["batch"]
+  resources: ["jobs", "cronjobs"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ml-training-job-clusterrole
+  labels:
+    app: ml-training
+    component: training
+  annotations:
+    description: "ClusterRole for distributed ML training jobs (e.g., PyTorch Distributed)"
+rules:
+# Read pods across namespaces for distributed training coordination
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+
+# Read services for inter-pod communication
+- apiGroups: [""]
+  resources: ["services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+
+# Read configmaps for training configuration
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
